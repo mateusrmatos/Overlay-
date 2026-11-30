@@ -1,11 +1,12 @@
-"""Executor de rede real (asyncio + UDP) - Marco 1.
+"""Executor de rede real (asyncio + UDP) - Marco 1, 2 & Multi-stream.
 
 Faz para o mundo real o que o sim.py faz para o mundo simulado: pega nas ACOES devolvidas
 pelo nucleo (core.py) e executa-as com um socket UDP e com loop.call_later.
 Nao contem logica de protocolo.
 
-Um unico socket UDP por no, ligado a 0.0.0.0:porta. Todas as mensagens saem por ele, por isso
-a porta de origem e a porta de escuta e as respostas voltam ao mesmo sitio.
+Um unico socket UDP por no, ligado a 0.0.0.0:porta. Todas as mensagens (incluindo DATA
+injetados pelo FFmpeg) saem por ele, por isso a porta de origem e a porta de escuta e as
+respostas voltam ao mesmo sitio.
 """
 import asyncio
 import time
@@ -75,8 +76,13 @@ class Runtime(asyncio.DatagramProtocol):
                 self.say(a.text)
 
 
-async def serve(logic, name, bind_ip, port, trace=False):
+async def serve(logic, name, bind_ip, port, trace=False, on_ready=None):
     loop = asyncio.get_running_loop()
     rt = Runtime(logic, name, trace)
-    await loop.create_datagram_endpoint(lambda: rt, local_addr=(bind_ip, port))
-    await asyncio.Event().wait()          # corre ate Ctrl+C
+    transport, _ = await loop.create_datagram_endpoint(lambda: rt, local_addr=(bind_ip, port))
+    try:
+        if on_ready is not None:
+            await on_ready(rt)
+        await asyncio.Event().wait()          # corre ate Ctrl+C
+    finally:
+        transport.close()

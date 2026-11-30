@@ -1,30 +1,31 @@
 #!/usr/bin/env python3
-"""ott - overlay OTT (TP2 ESR). Marco 1, 2 & Video Streaming (T_DATA).
+"""ott - overlay OTT (TP2 ESR). Marco 1, 2 & Video Streaming Multi-stream (T_DATA).
 
-  Bootstrapper (no B da rede de gestao):
-      python3 ott.py bootstrap --topology cenarios/cenario2.json [--port 9000] [--trace]
+  Bootstrapper (no B):
+      python3 ott.py bootstrap --topology cenarios/cenario3.json [--port 9000] [--trace]
 
-  Um no Servidor (com pacotes de teste automaticos 1/s):
-      python3 ott.py node --name S1 --boot 172.16.0.254:9000 --serve video1 [--trace]
+  Um no Servidor com 2 streams reais do FFmpeg (portas UDP 8888 e 8889):
+      python3 ott.py node --name S1 --boot 10.0.20.21:9000 \\
+          --ingest video1:8888 --ingest video2:8889
 
-  Um no Servidor (a receber video real do FFmpeg na porta UDP 8888):
-      python3 ott.py node --name S1 --boot 172.16.0.254:9000 --serve video1 --ingest-port 8888
+  Um no Servidor simples (pacotes de teste automaticos 1/s):
+      python3 ott.py node --name S1 --boot 10.0.20.21:9000 --serve video1 [--trace]
 
-  Um no Intermedio (ex. N1):
-      python3 ott.py node --name N1 --boot 172.16.0.254:9000 [--trace]
+  Um no Intermedio (ex. O2):
+      python3 ott.py node --name O2 --boot 10.0.20.21:9000 [--trace]
 
-  Um no Cliente (a entregar video real ao FFplay/VLC na porta UDP 9999):
-      python3 ott.py node --name C1 --boot 172.16.0.254:9000 --watch video1 --player-port 9999
+  Um no Cliente a ver 2 streams em players separados (portas UDP 9999 e 9998):
+      python3 ott.py node --name C4 --boot 10.0.20.21:9000 \\
+          --player video1:9999 --player video2:9998
 
   Simulacao em tempo virtual (sem rede, sem CORE):
-      python3 ott.py sim --topology cenarios/cenario2.json --serve S1:video1 --watch C1:video1 --watch C2:video1
+      python3 ott.py sim --topology cenarios/cenario3.json --serve O1:video1 --watch O4:video1
 """
 import argparse
 import asyncio
 import ipaddress
 import json
 import os
-import socket
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -41,7 +42,7 @@ def parse_addr(s):
         if not 1 <= p <= 65535:
             raise ValueError
     except ValueError:
-        raise argparse.ArgumentTypeError(f"endereco invalido {s!r}: use IP:porta, ex. 172.16.0.254:9000")
+        raise argparse.ArgumentTypeError(f"endereco invalido {s!r}: use IP:porta, ex. 10.0.20.21:9000")
     return ip, p
 
 
@@ -61,45 +62,57 @@ def parse_node_stream(s):
     return node_name(no), node_name(stream)
 
 
-class _IngestProtocol(asyncio.DatagramProtocol):
-    """Recebe datagramas de video do FFmpeg local (ex. 127.0.0.1:8888) e injeta no Node."""
+def parse_stream_port(s):
+    """Formato STREAM:PORTA (ex. video1:8888) para --ingest e --player."""
+    stream, sep, port_s = s.partition(":")
+    if not sep:
+        raise argparse.ArgumentTypeError(f"formato invalido {s!r}: use STREAM:PORTA, ex. video1:8888")
+    stream = node_name(stream)
+    try:
+        p = int(port_s)
+        if not 1 <= p <= 65535:
+            raise ValueError
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"porta invalida em {s!r}: use um inteiro entre 1 e 65535")
+    return stream, p
 
-    def __init__(self, logic, stream_name, out_sock):
-        self.logic = logic
+
+class _IngestProtocol(asyncio.DatagramProtocol):
+    """Recebe datagramas de video do FFmpeg local e injeta no Node atraves do Runtime (porta 5000)."""
+
+    def __init__(self, rt, stream_name):
+        self.rt = rt
         self.stream_name = stream_name
-        self.out_sock = out_sock
 
     def datagram_received(self, data, addr):
         acts = []
-        self.logic.enviar_dados(acts, self.stream_name, payload=data)
-        for a in acts:
-            if isinstance(a, core.Send):
-                try:
-                    self.out_sock.sendto(a.data, a.dst)
-                except OSError:
-                    pass
+        self.rt.logic.enviar_dados(acts, self.stream_name, payload=data)
+        if acts:
+            self.rt.run(acts)
 
 
-async def _run_node(a, logic):
-    ingest_transport = None
-    out_sock = None
-    if a.ingest_port and a.serve:
+async def _run_node(a, logic, ingest_map):
+    ingest_transports = []
+
+    async def _setup_ingest(rt):
         loop = asyncio.get_running_loop()
-        out_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        stream_alvo = a.serve[0]
-        ingest_transport, _ = await loop.create_datagram_endpoint(
-            lambda: _IngestProtocol(logic, stream_alvo, out_sock),
-            local_addr=("127.0.0.1", a.ingest_port),
-        )
-        print(f"[{a.name}] Ingestao FFmpeg ativa em 127.0.0.1:{a.ingest_port} -> stream '{stream_alvo}'",
-              flush=True)
+        for stream_name, port in ingest_map.items():
+            tr, _ = await loop.create_datagram_endpoint(
+                lambda s=stream_name: _IngestProtocol(rt, s),
+                local_addr=("127.0.0.1", port),
+            )
+            ingest_transports.append(tr)
+            print(f"[{a.name}] Ingestao FFmpeg ativa em 127.0.0.1:{port} -> stream '{stream_name}'",
+                  flush=True)
+
     try:
-        await runtime.serve(logic, a.name, a.bind, a.port, a.trace)
+        await runtime.serve(
+            logic, a.name, a.bind, a.port, a.trace,
+            on_ready=_setup_ingest if ingest_map else None,
+        )
     finally:
-        if ingest_transport is not None:
-            ingest_transport.close()
-        if out_sock is not None:
-            out_sock.close()
+        for tr in ingest_transports:
+            tr.close()
 
 
 def cmd_bootstrap(a):
@@ -110,21 +123,56 @@ def cmd_bootstrap(a):
 
 
 def cmd_node(a):
+    # Constroi mapa de ingestao {stream: porta} e garante que cada stream e servida
+    streams = list(dict.fromkeys(a.serve))
+    ingest_map = {}
+    used_ingest_ports = {}
+    for stream, port in a.ingest:
+        if port in used_ingest_ports and used_ingest_ports[port] != stream:
+            raise SystemExit(
+                f"erro: porta de ingestao {port} atribuida a duas streams "
+                f"({used_ingest_ports[port]} e {stream})"
+            )
+        ingest_map[stream] = port
+        used_ingest_ports[port] = stream
+        if stream not in streams:
+            streams.append(stream)
+
+    # Compatibilidade com --ingest-port (associa a primeira stream de --serve)
+    if a.ingest_port:
+        if not streams:
+            raise SystemExit("erro: --ingest-port requer --serve <stream> (ou use --ingest STREAM:PORTA)")
+        alvo = streams[0]
+        if a.ingest_port in used_ingest_ports and used_ingest_ports[a.ingest_port] != alvo:
+            raise SystemExit(f"erro: porta de ingestao {a.ingest_port} ja usada por {used_ingest_ports[a.ingest_port]}")
+        ingest_map.setdefault(alvo, a.ingest_port)
+
+    # Constroi mapa de players {stream: ("127.0.0.1", porta)} e garante que cada stream e pedida
+    watch = list(dict.fromkeys(a.watch))
+    player_addrs = {}
+    for stream, port in a.player:
+        player_addrs[stream] = ("127.0.0.1", port)
+        if stream not in watch:
+            watch.append(stream)
     player_addr = ("127.0.0.1", a.player_port) if a.player_port else None
-    # Se --ingest-port for usado no servidor, desativa os pacotes DATA falsos automaticos (data_interval=0)
-    data_interval = 0.0 if a.ingest_port else a.data_interval
+
     logic = core.Node(
         a.name,
         a.boot,
-        streams=a.serve,
-        watch=a.watch,
-        data_interval=data_interval,
+        streams=streams,
+        watch=watch,
+        data_interval=a.data_interval,
         player_addr=player_addr,
+        player_addrs=player_addrs,
+        ingested_streams=ingest_map.keys(),
         keepalive_dados=a.keepalive,
     )
-    if a.player_port and a.watch:
-        print(f"[{a.name}] Saida de video ativa para player local em 127.0.0.1:{a.player_port}", flush=True)
-    asyncio.run(_run_node(a, logic))
+    for stream, (ip, port) in player_addrs.items():
+        print(f"[{a.name}] Saida de video '{stream}' ativa para player local em {ip}:{port}", flush=True)
+    if player_addr and any(s not in player_addrs for s in watch):
+        print(f"[{a.name}] Saida de video por omissao ativa em {player_addr[0]}:{player_addr[1]}", flush=True)
+
+    asyncio.run(_run_node(a, logic, ingest_map))
 
 
 def cmd_sim(a):
@@ -179,10 +227,14 @@ def main():
                    help="nome de stream local que este servidor disponibiliza (pode repetir-se)")
     n.add_argument("--watch", action="append", default=[], type=node_name,
                    help="nome de stream que este cliente quer consumir (pode repetir-se)")
+    n.add_argument("--ingest", action="append", default=[], type=parse_stream_port,
+                   help="STREAM:PORTA para ingestao FFmpeg local (pode repetir-se, ex. video1:8888)")
+    n.add_argument("--player", action="append", default=[], type=parse_stream_port,
+                   help="STREAM:PORTA para entregar video ao player local (pode repetir-se, ex. video1:9999)")
     n.add_argument("--ingest-port", type=int, default=0,
-                   help="porta UDP local onde o Servidor recebe video do FFmpeg (ex. 8888)")
+                   help="(compatibilidade) porta UDP local para a primeira stream de --serve")
     n.add_argument("--player-port", type=int, default=0,
-                   help="porta UDP local para onde o Cliente envia o video recebido (ex. 9999)")
+                   help="(compatibilidade) porta UDP local por omissao para o player")
     n.add_argument("--trace", action="store_true")
     n.add_argument("--keepalive", action="store_true",
                    help="extra: os dados fazem de keepalive nas arestas ativas (menos HELLO, falha detetada mais depressa)")

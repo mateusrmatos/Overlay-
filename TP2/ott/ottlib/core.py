@@ -1,4 +1,4 @@
-"""Nucleo do protocolo (sans-I/O) - Marco 1, 2, Dados & Blindagem Fase 1.
+"""Nucleo do protocolo (sans-I/O) - Marco 1, 2, Dados & Blindagem Fase 1 + Multi-stream.
 
 Ideia central: este modulo NAO abre sockets, NAO dorme, NAO le o relogio.
 Recebe EVENTOS (arrancar, chegou um pacote, expirou um temporizador) e devolve ACOES
@@ -134,6 +134,7 @@ class Node:
     def __init__(self, name, boot_addr, hello_interval=HELLO_INTERVAL, dead_after=HELLO_DEAD_AFTER,
                  advert_interval=ADVERT_INTERVAL, route_stale_after=ROUTE_STALE_AFTER,
                  data_interval=DATA_INTERVAL, streams=(), watch=(), player_addr=None,
+                 player_addrs=None, ingested_streams=(),
                  metric="srtt", hysteresis=ROUTE_HYSTERESIS,
                  keepalive_dados=False, tick_interval=None, active_hello_interval=10.0,
                  refresh_interval=3.0, silence_factor=4.0, silence_min=0.5, silence_confirm=0.3):
@@ -154,6 +155,8 @@ class Node:
         self._tick_period = tick_interval
         self._ultimo_refresh = 0.0
         self.player_addr = tuple(player_addr) if player_addr else None
+        self.player_addrs = {s: tuple(addr) for s, addr in (player_addrs or {}).items()}
+        self.ingested_streams = set(ingested_streams)
         self.metric = metric
         self.hysteresis = hysteresis
         self.state = INIT
@@ -182,6 +185,10 @@ class Node:
             if v.addr[0] == ip:
                 return v
         return None
+
+    def _player_para(self, stream):
+        """Devolve o endereco UDP do player local para `stream` (especifico ou por omissao)."""
+        return self.player_addrs.get(stream, self.player_addr)
 
     def _send(self, acts, dst, data):
         """Unico ponto por onde sai um datagrama. Depois de JOINED/ORPHAN, o bootstrapper nao e contactado."""
@@ -290,7 +297,9 @@ class Node:
         acts.append(SetTimer(("tick",), self._tick_period))
         if any(r.local for r in self.rotas.values()):
             acts.append(SetTimer(("advert",), self.advert_interval))
-            if self.data_interval:
+            if self.data_interval and any(
+                r.local and r.stream not in self.ingested_streams for r in self.rotas.values()
+            ):
                 acts.append(SetTimer(("data",), self.data_interval))
 
     def _on_hello(self, acts, now, src, mid, payload):
@@ -416,8 +425,8 @@ class Node:
 
     # ------------------------------------------------------------ Plano de Dados (T_DATA)
     def _on_data_timer(self, acts, now):
-        """Emite pacotes DATA periodicos apenas para as streams locais que estejam ATIVAS."""
-        locais = [r for r in self.rotas.values() if r.local]
+        """Emite pacotes DATA periodicos apenas para streams locais ATIVAS sem ingestao externa."""
+        locais = [r for r in self.rotas.values() if r.local and r.stream not in self.ingested_streams]
         if not locais or not self.data_interval:
             return
         acts.append(SetTimer(("data",), self.data_interval))
@@ -443,8 +452,9 @@ class Node:
         if r.consumo_local:
             r.frames_recebidas += 1
             r.ultima_frame = frame_seq
-            if self.player_addr is not None:
-                acts.append(Send(self.player_addr, payload))
+            p_addr = self._player_para(stream)
+            if p_addr is not None:
+                acts.append(Send(p_addr, payload))
         return True
 
     def _on_data(self, acts, now, src, mid, payload):
@@ -474,11 +484,12 @@ class Node:
                 f_mid = self._new_id()
                 self._send(acts, viz_dst.addr, wire.enc_data(f_mid, stream, frame_seq, body))
 
-        # Entrega ao cliente local (e encaminha o payload puro para o player FFplay/VLC se configurado)
+        # Entrega ao cliente local (encaminha o payload puro para o player da respetiva stream)
         if r.consumo_local:
-            if self.player_addr is not None:
-                acts.append(Send(self.player_addr, body))
-            if self.player_addr is None or r.frames_recebidas % 25 == 1:
+            p_addr = self._player_para(stream)
+            if p_addr is not None:
+                acts.append(Send(p_addr, body))
+            if p_addr is None or r.frames_recebidas % 25 == 1:
                 acts.append(Log(f"DATA [{stream}] frame #{frame_seq} recebida via {v.name} "
                                 f"({len(body)}B, total={r.frames_recebidas})"))
 
