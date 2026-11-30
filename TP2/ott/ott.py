@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""ott - overlay OTT (TP2 ESR). Marco 1, 2 & Video Streaming Multi-stream (T_DATA).
+"""ott - overlay OTT (TP2 ESR). Marco 1, 2, Multi-stream & Consola Interativa (stdin).
 
   Bootstrapper (no B):
       python3 ott.py bootstrap --topology cenarios/cenario3.json [--port 9000] [--trace]
 
   Um no Servidor com 2 streams reais do FFmpeg (portas UDP 8888 e 8889):
       python3 ott.py node --name S1 --boot 10.0.20.21:9000 \\
-          --ingest video1:8888 --ingest video2:8889
+          --ingest s1_v1:8888 --ingest s1_v2:8889
 
   Um no Servidor simples (pacotes de teste automaticos 1/s):
       python3 ott.py node --name S1 --boot 10.0.20.21:9000 --serve video1 [--trace]
@@ -16,7 +16,7 @@
 
   Um no Cliente a ver 2 streams em players separados (portas UDP 9999 e 9998):
       python3 ott.py node --name C4 --boot 10.0.20.21:9000 \\
-          --player video1:9999 --player video2:9998
+          --player s1_v1:9999 --player s2_v1:9998
 
   Simulacao em tempo virtual (sem rede, sem CORE):
       python3 ott.py sim --topology cenarios/cenario3.json --serve O1:video1 --watch O4:video1
@@ -91,6 +91,175 @@ class _IngestProtocol(asyncio.DatagramProtocol):
             self.rt.run(acts)
 
 
+# ------------------------------------------------------------------ consola interativa (stdin)
+def _valida_stream_cmd(nome):
+    try:
+        wire.enc_name_msg(wire.T_REGISTER, 0, nome)
+        return True
+    except wire.WireError:
+        return False
+
+
+def _print_vizinhos(rt):
+    viz = rt.logic.vizinhos
+    if not viz:
+        rt.say("vizinhos: (nenhum)")
+        return
+    rt.say("--- VIZINHOS ---")
+    for nome in sorted(viz):
+        v = viz[nome]
+        est = "VIVO" if v.alive else "MORTO"
+        srtt = f"{v.srtt * 1000:.1f}ms" if v.srtt is not None else "-"
+        min_r = f"{v.min_rtt * 1000:.1f}ms" if getattr(v, "min_rtt", None) is not None else "-"
+        loss = f"{getattr(v, 'loss', 0.0) * 100:.0f}%"
+        custo = f"{rt.logic.custo_ligacao(nome):.1f}ms" if v.alive else "-"
+        rt.say(f"  {nome:<6} {v.addr[0]:<15} {est:<5} srtt={srtt:<7} min={min_r:<7} loss={loss:<4} custo={custo}")
+
+
+def _print_rotas(rt):
+    rotas = rt.logic.rotas
+    if not rotas:
+        rt.say("rotas: (nenhuma)")
+        return
+    rt.say("--- TABELA DE ROTAS ---")
+    for nome in sorted(rotas):
+        r = rotas[nome]
+        est = "ATIVA" if r.ativa else ("INATIVA" if r.tem_montante else "SEM_ORIGEM")
+        orig = "LOCAL" if r.local else str(r.origem)
+        dsts = list(sorted(r.destinos))
+        if r.consumo_local:
+            dsts.append("LOCAL")
+        dst_str = ",".join(dsts) or "-"
+        custo = f"{r.custo:.1f}" if r.custo != float("inf") else "inf"
+        frames = f"tx={r.frames_enviadas}" if r.local else f"rx={r.frames_recebidas}"
+        alts = ", ".join(
+            f"{v}({tup[0]:.1f})" for v, tup in sorted(r.alternativas.items())
+        ) or "-"
+        rt.say(f"  {r.stream:<10} srv={str(r.server):<4} orig={orig:<6} custo={custo:<6} "
+               f"est={est:<10} dst=[{dst_str}] {frames} alt=[{alts}]")
+
+
+def _handle_node_cmd(rt, line):
+    parts = line.split()
+    if not parts:
+        return
+    cmd, args = parts[0].lower(), parts[1:]
+    logic = rt.logic
+
+    if cmd in ("help", "h", "?"):
+        rt.say("comandos disponiveis:")
+        rt.say("  status (s)                - resumo do no, vizinhos e tabela de rotas")
+        rt.say("  rotas (r)                 - tabela de rotas detalhada")
+        rt.say("  vizinhos (v)              - lista de vizinhos com srtt, min_rtt, loss e custo")
+        rt.say("  watch <stream> [porta]    - subscrever stream (porta UDP local opcional)")
+        rt.say("  leave <stream>            - cancelar subscricao de uma stream")
+        rt.say("  switch <stream>           - trocar de canal mantendo a porta do player atual")
+        rt.say("  trace (t)                 - ligar/desligar trace de pacotes em direto")
+        rt.say("  quit (q)                  - encerrar o no")
+        return
+
+    if cmd in ("vizinhos", "v"):
+        _print_vizinhos(rt)
+        return
+
+    if cmd in ("rotas", "r"):
+        _print_rotas(rt)
+        return
+
+    if cmd in ("status", "s"):
+        desej = ",".join(sorted(logic.desejadas)) or "-"
+        modo = "keepalive-dados" if logic.keepalive_dados else "baseline"
+        rt.say(f"estado={logic.state} metrica={logic.metric} modo={modo} "
+               f"trace={'ON' if rt.trace else 'OFF'} desejadas=[{desej}]")
+        _print_vizinhos(rt)
+        _print_rotas(rt)
+        return
+
+    if cmd in ("trace", "t"):
+        rt.trace = not rt.trace
+        rt.say(f"trace {'LIGADO' if rt.trace else 'DESLIGADO'}")
+        return
+
+    if cmd in ("watch", "w"):
+        if not args or not _valida_stream_cmd(args[0]):
+            rt.say("uso: watch <stream> [porta_player]")
+            return
+        stream = args[0]
+        if len(args) >= 2:
+            try:
+                porta = int(args[1])
+                if not 1 <= porta <= 65535:
+                    raise ValueError
+            except ValueError:
+                rt.say(f"porta invalida: {args[1]!r}")
+                return
+            logic.player_addrs[stream] = ("127.0.0.1", porta)
+        acts = []
+        logic.pedir_stream(acts, stream)
+        rt.run(acts)
+        if stream not in logic.rotas:
+            rt.say(f"stream '{stream}' marcada como desejada (aguarda ADVERT)")
+        elif not acts:
+            rt.say(f"stream '{stream}' ja esta em consumo local")
+        return
+
+    if cmd in ("leave", "l"):
+        if not args:
+            rt.say("uso: leave <stream>")
+            return
+        stream = args[0]
+        acts = []
+        estava = stream in logic.desejadas or (
+            stream in logic.rotas and logic.rotas[stream].consumo_local
+        )
+        logic.deixar_stream(acts, stream)
+        rt.run(acts)
+        if not estava:
+            rt.say(f"nao estavas a ver '{stream}'")
+        elif not acts:
+            rt.say(f"subscricao de '{stream}' removida")
+        return
+
+    if cmd in ("switch", "sw"):
+        if not args or not _valida_stream_cmd(args[0]):
+            rt.say("uso: switch <nova_stream>")
+            return
+        nova = args[0]
+        antigas = sorted(
+            {s for s in logic.desejadas if s != nova}
+            | {s for s, r in logic.rotas.items() if r.consumo_local and s != nova}
+        )
+        # Reutiliza a porta do player do canal anterior se o novo canal nao tiver porta propria
+        if nova not in logic.player_addrs:
+            p_addr = None
+            for s in antigas:
+                if s in logic.player_addrs:
+                    p_addr = logic.player_addrs[s]
+                    break
+            if p_addr is None:
+                p_addr = logic.player_addr
+            if p_addr is not None:
+                logic.player_addrs[nova] = p_addr
+
+        acts = []
+        for s in antigas:
+            logic.deixar_stream(acts, s)
+        logic.pedir_stream(acts, nova)
+        rt.run(acts)
+        p_info = logic.player_addrs.get(nova, logic.player_addr)
+        p_txt = f" -> player {p_info[0]}:{p_info[1]}" if p_info else ""
+        rt.say(f"troca de canal: [{','.join(antigas) or '-'}] -> {nova}{p_txt}")
+        return
+
+    if cmd in ("quit", "exit", "q"):
+        rt.say("a encerrar no...")
+        if rt.stop_event is not None:
+            rt.stop_event.set()
+        return
+
+    rt.say(f"comando desconhecido: {cmd!r} (escreve 'help' para ver a lista)")
+
+
 async def _run_node(a, logic, ingest_map):
     ingest_transports = []
 
@@ -104,11 +273,14 @@ async def _run_node(a, logic, ingest_map):
             ingest_transports.append(tr)
             print(f"[{a.name}] Ingestao FFmpeg ativa em 127.0.0.1:{port} -> stream '{stream_name}'",
                   flush=True)
+        if sys.stdin is not None and sys.stdin.isatty():
+            print(f"[{a.name}] Consola interativa ativa (escreve 'help' + Enter)", flush=True)
 
     try:
         await runtime.serve(
             logic, a.name, a.bind, a.port, a.trace,
-            on_ready=_setup_ingest if ingest_map else None,
+            on_ready=_setup_ingest,
+            on_line=_handle_node_cmd,
         )
     finally:
         for tr in ingest_transports:
