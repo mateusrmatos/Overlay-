@@ -1,4 +1,4 @@
-"""Nucleo do protocolo (sans-I/O) - Marco 1, 2, Dados & Blindagem Fase 1 + Multi-stream.
+"""Nucleo do protocolo (sans-I/O) - Marco 1, 2, Dados, Multi-stream & ABR Simplificado.
 
 Ideia central: este modulo NAO abre sockets, NAO dorme, NAO le o relogio.
 Recebe EVENTOS (arrancar, chegou um pacote, expirou um temporizador) e devolve ACOES
@@ -40,6 +40,17 @@ DEFAULT_LINK_COST_MS = 100.0   # custo temporario antes da primeira sonda medir 
 MIN_LINK_COST_MS = 0.5         # piso minimo (evita custo 0 em ligacoes locais sem atraso)
 ROUTE_HYSTERESIS = 0.15        # so troca de origem se a alternativa for >= 15% mais rapida
 
+# Extra ABR (Adaptive Bitrate por pares HD <-> SD no cliente)
+ABR_WINDOW = 2.0               # janela de medicao de perda (s)
+ABR_GRACE_S = 2.0              # periodo de estabilizacao apos troca de qualidade (s)
+ABR_DOWN_LOSS = 0.10           # baixa HD -> SD se perda >= 10%
+ABR_STALL_S = 2.5              # baixa HD -> SD se HD ficar sem pacotes 2.5s
+ABR_UP_LOSS = 0.02             # SD tem de estar <= 2% de perda para contar como estavel
+ABR_UP_WAIT0 = 15.0            # espera inicial em SD antes de tentar subir para HD (s)
+ABR_UP_WAIT_MAX = 60.0         # teto do backoff exponencial de subida (s)
+ABR_RESET_WAIT_S = 10.0        # tempo estavel em HD para repor backoff inicial (s)
+ABR_MIN_PKTS = 10              # minimo de pacotes na janela para decidir
+
 # estados do no
 INIT, REGISTERING, JOINED, ORPHAN = "INIT", "REGISTERING", "JOINED", "ORPHAN"
 
@@ -75,6 +86,41 @@ class Vizinho:
 
     def __repr__(self):
         return f"Vizinho({self.name}, {self.addr}, {'vivo' if self.alive else 'sem contacto'})"
+
+
+class ABRRegra:
+    """Estado local de adaptacao HD <-> SD para um canal no cliente (sem conhecimento global)."""
+    __slots__ = (
+        "hd", "sd", "atual", "win_start", "win_rx", "win_lost",
+        "last_seq", "last_rx", "last_switch", "healthy_since",
+        "upgrade_wait", "tentou_subir", "ultima_perda",
+    )
+
+    def __init__(self, hd, sd):
+        self.hd = hd
+        self.sd = sd
+        self.atual = hd
+        self.win_start = None
+        self.win_rx = 0
+        self.win_lost = 0
+        self.last_seq = None
+        self.last_rx = None
+        self.last_switch = None
+        self.healthy_since = None
+        self.upgrade_wait = ABR_UP_WAIT0
+        self.tentou_subir = False
+        self.ultima_perda = 0.0
+
+    def reset_janela(self, nova_stream, now):
+        self.atual = nova_stream
+        self.win_start = None
+        self.win_rx = 0
+        self.win_lost = 0
+        self.last_seq = None
+        self.last_rx = None
+        self.last_switch = now
+        self.healthy_since = None
+        self.ultima_perda = 0.0
 
 
 class Rota:
@@ -134,7 +180,7 @@ class Node:
     def __init__(self, name, boot_addr, hello_interval=HELLO_INTERVAL, dead_after=HELLO_DEAD_AFTER,
                  advert_interval=ADVERT_INTERVAL, route_stale_after=ROUTE_STALE_AFTER,
                  data_interval=DATA_INTERVAL, streams=(), watch=(), player_addr=None,
-                 player_addrs=None, ingested_streams=(),
+                 player_addrs=None, ingested_streams=(), abr_pairs=(),
                  metric="srtt", hysteresis=ROUTE_HYSTERESIS,
                  keepalive_dados=False, tick_interval=None, active_hello_interval=10.0,
                  refresh_interval=3.0, silence_factor=4.0, silence_min=0.5, silence_confirm=0.3):
@@ -165,6 +211,11 @@ class Node:
         self.pending = {}         # msg_id -> Pending (mensagens fiaveis)
         self.probes = {}          # msg_id -> (nome, t_envio): HELLO periodico
         self.desejadas = set(watch)  # streams que este no (cliente) quer consumir
+        self.abr_regras = []      # lista de ABRRegra (extra ABR HD <-> SD)
+        for hd, sd in abr_pairs:
+            self.abr_regras.append(ABRRegra(hd, sd))
+            self.desejadas.add(hd)
+            self.desejadas.discard(sd)
         self._next_id = 1
         for s in streams:
             self.registar_stream_local(s)
@@ -486,12 +537,155 @@ class Node:
 
         # Entrega ao cliente local (encaminha o payload puro para o player da respetiva stream)
         if r.consumo_local:
+            if self.abr_regras:
+                self._abr_nota_frame(stream, frame_seq, now)
             p_addr = self._player_para(stream)
             if p_addr is not None:
                 acts.append(Send(p_addr, body))
             if p_addr is None or r.frames_recebidas % 25 == 1:
                 acts.append(Log(f"DATA [{stream}] frame #{frame_seq} recebida via {v.name} "
                                 f"({len(body)}B, total={r.frames_recebidas})"))
+
+    # ------------------------------------------------------------ extra: ABR Simplificado (HD <-> SD)
+    def configurar_abr(self, acts, hd, sd, player_addr=None):
+        """Ativa adaptacao automatica HD <-> SD para este cliente."""
+        self.remover_abr(hd)
+        self.remover_abr(sd)
+        if player_addr is not None:
+            self.player_addrs[hd] = tuple(player_addr)
+            self.player_addrs[sd] = tuple(player_addr)
+        elif hd in self.player_addrs:
+            self.player_addrs[sd] = self.player_addrs[hd]
+        elif sd in self.player_addrs:
+            self.player_addrs[hd] = self.player_addrs[sd]
+        regra = ABRRegra(hd, sd)
+        self.abr_regras.append(regra)
+        self.deixar_stream(acts, sd)
+        self.pedir_stream(acts, hd)
+        acts.append(Log(f"ABR ativo: {hd} <-> {sd} (a iniciar em {hd})"))
+        return regra
+
+    def remover_abr(self, stream=None):
+        """Remove a regra ABR que contenha `stream` (ou todas se `stream` for None)."""
+        antes = len(self.abr_regras)
+        if stream is None:
+            self.abr_regras.clear()
+        else:
+            self.abr_regras = [r for r in self.abr_regras if stream not in (r.hd, r.sd)]
+        return antes - len(self.abr_regras)
+
+    def _abr_nota_frame(self, stream, frame_seq, now):
+        """Atualiza contadores locais da janela ABR com base apenas no frame_seq recebido."""
+        for regra in self.abr_regras:
+            if regra.atual != stream:
+                continue
+            regra.last_rx = now
+            if regra.last_switch is not None and (now - regra.last_switch) < ABR_GRACE_S:
+                regra.last_seq = frame_seq
+                regra.win_start = now
+                regra.win_rx = 0
+                regra.win_lost = 0
+                continue
+            if regra.win_start is None:
+                regra.win_start = now
+            if regra.last_seq is not None:
+                if frame_seq > regra.last_seq:
+                    salto = frame_seq - regra.last_seq - 1
+                    if salto < 5000:
+                        regra.win_lost += salto
+                    regra.last_seq = frame_seq
+                elif regra.last_seq - frame_seq > 1000:
+                    # Reinicio ou troca de servidor: re-sincroniza sem falso pico de perda
+                    regra.last_seq = frame_seq
+            else:
+                regra.last_seq = frame_seq
+            regra.win_rx += 1
+
+    def _abr_trocar(self, acts, regra, destino, now, motivo):
+        anterior = regra.atual
+        if anterior == destino:
+            return
+        if destino not in self.player_addrs and anterior in self.player_addrs:
+            self.player_addrs[destino] = self.player_addrs[anterior]
+        if destino == regra.sd:
+            # Se falhou pouco depois de tentar subir para HD, aplica backoff exponencial
+            if (regra.tentou_subir and regra.last_switch is not None
+                    and (now - regra.last_switch) < ABR_RESET_WAIT_S):
+                regra.upgrade_wait = min(ABR_UP_WAIT_MAX, regra.upgrade_wait * 2.0)
+            regra.tentou_subir = False
+        else:
+            regra.tentou_subir = True
+
+        acts.append(Log(f"ABR [{regra.hd}<->{regra.sd}]: {anterior} -> {destino} ({motivo})"))
+        self.deixar_stream(acts, anterior)
+        self.pedir_stream(acts, destino)
+        regra.reset_janela(destino, now)
+
+    def _abr_avaliar(self, acts, now):
+        """Avalia periodicamente as regras ABR no cliente (chamado a cada tick)."""
+        for regra in self.abr_regras:
+            r_atual = self.rotas.get(regra.atual)
+            if r_atual is None or not r_atual.consumo_local:
+                continue
+            if regra.last_switch is not None and (now - regra.last_switch) < ABR_GRACE_S:
+                continue
+
+            if regra.atual == regra.hd:
+                r_sd = self.rotas.get(regra.sd)
+                if r_sd is None or not r_sd.tem_montante:
+                    continue
+
+                # Paragem total em HD (apos ja ter recebido dados ou apos tentativa de subida)
+                sem_dados_pos_rx = (regra.last_rx is not None and (now - regra.last_rx) >= ABR_STALL_S)
+                sem_dados_pos_up = (
+                    regra.last_rx is None and regra.last_switch is not None
+                    and (now - regra.last_switch) >= ABR_GRACE_S + ABR_STALL_S
+                )
+                if sem_dados_pos_rx or sem_dados_pos_up:
+                    self._abr_trocar(acts, regra, regra.sd, now, "sem pacotes em HD (stall)")
+                    continue
+
+                if regra.win_start is not None and (now - regra.win_start) >= ABR_WINDOW:
+                    total = regra.win_rx + regra.win_lost
+                    if total >= ABR_MIN_PKTS:
+                        perda = regra.win_lost / total
+                        regra.ultima_perda = perda
+                        if perda >= ABR_DOWN_LOSS:
+                            self._abr_trocar(
+                                acts, regra, regra.sd, now,
+                                f"perda {perda * 100:.1f}% >= {ABR_DOWN_LOSS * 100:.0f}%"
+                            )
+                            continue
+                        if regra.healthy_since is None:
+                            regra.healthy_since = now
+                        elif (now - regra.healthy_since) >= ABR_RESET_WAIT_S:
+                            regra.upgrade_wait = ABR_UP_WAIT0
+                    regra.win_start = now
+                    regra.win_rx = 0
+                    regra.win_lost = 0
+            else:
+                r_hd = self.rotas.get(regra.hd)
+                hd_disponivel = r_hd is not None and r_hd.tem_montante
+                if regra.win_start is not None and (now - regra.win_start) >= ABR_WINDOW:
+                    total = regra.win_rx + regra.win_lost
+                    if total >= ABR_MIN_PKTS:
+                        perda = regra.win_lost / total
+                        regra.ultima_perda = perda
+                        if perda <= ABR_UP_LOSS:
+                            if regra.healthy_since is None:
+                                regra.healthy_since = now
+                        else:
+                            regra.healthy_since = None
+                    regra.win_start = now
+                    regra.win_rx = 0
+                    regra.win_lost = 0
+
+                if (hd_disponivel and regra.healthy_since is not None
+                        and (now - regra.healthy_since) >= regra.upgrade_wait):
+                    self._abr_trocar(
+                        acts, regra, regra.hd, now,
+                        f"{regra.sd} estavel ha {now - regra.healthy_since:.0f}s (subida para HD)"
+                    )
 
     # ------------------------------------------------------------ monitorizacao dos vizinhos
     def _probe_timeout(self, v):
@@ -528,6 +722,8 @@ class Node:
             self._refrescar_ativacoes(acts, now)
             self._expirar_destinos(acts, now)
         self._expirar_rotas(acts, now)
+        if self.abr_regras:
+            self._abr_avaliar(acts, now)
 
     # ------------------------------------------------------------ extra: dados como keepalive
     def _nota_dados(self, v, now):
