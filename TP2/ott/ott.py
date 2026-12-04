@@ -10,11 +10,11 @@
 
   Um no Cliente com ABR automatico HD <-> SD na porta 9999 do FFplay:
       python3 ott.py node --name C2 --boot 10.0.20.21:9000 \\
-          --abr canal_hd:canal_sd:9999
+          --no-transit --abr canal_hd:canal_sd:9999
 
   Um no Cliente a ver 2 streams em players separados (portas UDP 9999 e 9998):
       python3 ott.py node --name C4 --boot 10.0.20.21:9000 \\
-          --player s1_v1:9999 --player s2_v1:9998
+          --no-transit --player s1_v1:9999 --player s2_v1:9998
 
   Simulacao em tempo virtual (sem rede, sem CORE):
       python3 ott.py sim --topology cenarios/cenario3.json --serve S1:video1 --watch C3:video1
@@ -201,7 +201,8 @@ def _handle_node_cmd(rt, line):
     if cmd in ("status", "s"):
         desej = ",".join(sorted(logic.desejadas)) or "-"
         modo = "keepalive-dados" if logic.keepalive_dados else "baseline"
-        rt.say(f"estado={logic.state} metrica={logic.metric} modo={modo} "
+        nt = " no-transit=ON" if getattr(logic, "no_transit", False) else ""   # <--- NOVO
+        rt.say(f"estado={logic.state} metrica={logic.metric} modo={modo}{nt} " # <--- NOVO
                f"trace={'ON' if rt.trace else 'OFF'} desejadas=[{desej}]")
         _print_vizinhos(rt)
         _print_rotas(rt)
@@ -417,7 +418,10 @@ def cmd_node(a):
         ingested_streams=ingest_map.keys(),
         abr_pairs=abr_pairs,
         keepalive_dados=a.keepalive,
+        no_transit=a.no_transit,                                               # <--- NOVO
     )
+    if a.no_transit:                                                           # <--- NOVO
+        print(f"[{a.name}] Modo no-transit ativo (nao reencaminha ADVERT de terceiros)", flush=True)
     for hd, sd, port in a.abr:
         print(f"[{a.name}] ABR ativo: '{hd}' <-> '{sd}' no player local 127.0.0.1:{port}", flush=True)
     for stream, (ip, port) in player_addrs.items():
@@ -494,6 +498,8 @@ def main():
     n.add_argument("--trace", action="store_true")
     n.add_argument("--keepalive", action="store_true",
                    help="extra: os dados fazem de keepalive nas arestas ativas (menos HELLO, falha detetada mais depressa)")
+    n.add_argument("--no-transit", action="store_true",                        # <--- NOVO
+                   help="modo cliente/folha: nao reencaminha ADVERT nem trafego para outros vizinhos")
     n.add_argument("--data-interval", type=float, default=1.0,
                    help="servidor: intervalo entre pacotes DATA de teste (s)")
     n.set_defaults(fn=cmd_node)

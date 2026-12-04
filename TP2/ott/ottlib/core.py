@@ -183,7 +183,8 @@ class Node:
                  player_addrs=None, ingested_streams=(), abr_pairs=(),
                  metric="srtt", hysteresis=ROUTE_HYSTERESIS,
                  keepalive_dados=False, tick_interval=None, active_hello_interval=10.0,
-                 refresh_interval=3.0, silence_factor=4.0, silence_min=0.5, silence_confirm=0.3):
+                 refresh_interval=3.0, silence_factor=4.0, silence_min=0.5, silence_confirm=0.3,
+                 no_transit=False):                                       # <--- NOVO
         self.name = name
         self.boot_addr = tuple(boot_addr)
         self.hello_interval, self.dead_after = hello_interval, dead_after
@@ -205,6 +206,7 @@ class Node:
         self.ingested_streams = set(ingested_streams)
         self.metric = metric
         self.hysteresis = hysteresis
+        self.no_transit = bool(no_transit)                                # <--- NOVO
         self.state = INIT
         self.vizinhos = {}        # nome -> Vizinho
         self.rotas = {}           # stream -> Rota (Tabela de Rotas)
@@ -452,9 +454,11 @@ class Node:
             r.last_updated = now
             self._propagar_advert(acts, r, exceto=None)
 
-    def _propagar_advert(self, acts, r, exceto=None):
+def _propagar_advert(self, acts, r, exceto=None):
         """Inundacao controlada (Split Horizon): envia ADVERT com o custo deste no a todos os
         vizinhos vivos, exceto a quem enviou (`exceto`), a propria origem atual e ao servidor."""
+        if self.no_transit and not r.local:                               # <--- NOVO
+            return                                                        # <--- NOVO
         if not r.tem_montante or r.seq is None or r.custo == float("inf"):
             return
         for v in self.vizinhos.values():
