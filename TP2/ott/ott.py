@@ -168,6 +168,50 @@ def _print_abr(rt):
         rt.say(f"  {r.hd} <-> {r.sd} | atual={r.atual} ({qual}) "
                f"perda_jan={r.ultima_perda * 100:.1f}% espera_up={r.upgrade_wait:.0f}s{p_txt}")
 
+def _format_status(rt):
+    logic = rt.logic
+    desej = ",".join(sorted(logic.desejadas)) or "-"
+    modo = "keepalive-dados" if logic.keepalive_dados else "baseline"
+    nt = " no-transit=ON" if getattr(logic, "no_transit", False) else ""
+    linhas = [
+        f"[{rt.name}] t={rt.now():.1f}s | estado={logic.state} metrica={logic.metric} "
+        f"modo={modo}{nt} trace={'ON' if rt.trace else 'OFF'} desejadas=[{desej}]",
+        "",
+        "--- VIZINHOS ---",
+    ]
+    for nome in sorted(logic.vizinhos):
+        v = logic.vizinhos[nome]
+        est = "VIVO" if v.alive else "MORTO"
+        srtt = f"{v.srtt * 1000:.1f}ms" if v.srtt is not None else "-"
+        min_r = f"{v.min_rtt * 1000:.1f}ms" if getattr(v, "min_rtt", None) is not None else "-"
+        loss = f"{getattr(v, 'loss', 0.0) * 100:.0f}%"
+        custo = f"{logic.custo_ligacao(nome):.1f}ms" if v.alive else "-"
+        linhas.append(f"  {nome:<6} {v.addr[0]:<15} {est:<5} srtt={srtt:<7} min={min_r:<7} loss={loss:<4} custo={custo}")
+    linhas += ["", "--- TABELA DE ROTAS ---"]
+    for nome in sorted(logic.rotas):
+        r = logic.rotas[nome]
+        est = "ATIVA" if r.ativa else ("INATIVA" if r.tem_montante else "SEM_ORIGEM")
+        orig = "LOCAL" if r.local else str(r.origem)
+        dsts = list(sorted(r.destinos)) + (["LOCAL"] if r.consumo_local else [])
+        custo = f"{r.custo:.1f}" if r.custo != float("inf") else "inf"
+        frames = f"tx={r.frames_enviadas}" if r.local else f"rx={r.frames_recebidas}"
+        alts = ", ".join(f"{v}({tup[0]:.1f})" for v, tup in sorted(r.alternativas.items())) or "-"
+        linhas.append(
+            f"  {r.stream:<10} srv={str(r.server):<4} orig={orig:<6} custo={custo:<6} "
+            f"est={est:<10} dst=[{','.join(dsts) or '-'}] {frames} alt=[{alts}]"
+        )
+    regras = getattr(logic, "abr_regras", ())
+    if regras:
+        linhas += ["", "--- ABR (ADAPTIVE BITRATE) ---"]
+        for r in regras:
+            qual = "HD" if r.atual == r.hd else "SD"
+            p_addr = logic.player_addrs.get(r.atual, logic.player_addr)
+            p_txt = f" player={p_addr[1]}" if p_addr else ""
+            linhas.append(
+                f"  {r.hd} <-> {r.sd} | atual={r.atual} ({qual}) "
+                f"perda_jan={r.ultima_perda * 100:.1f}% espera_up={r.upgrade_wait:.0f}s{p_txt}"
+            )
+    return "\n".join(linhas)
 
 def _handle_node_cmd(rt, line):
     parts = line.split()
@@ -330,6 +374,46 @@ def _handle_node_cmd(rt, line):
 
 async def _run_node(a, logic, ingest_map):
     ingest_transports = []
+    status_task = None
+    status_path = f"/tmp/ott_status_{a.name}.txt"
+
+    async def _status_loop(rt):
+        tmp = f"{status_path}.tmp"
+        while True:
+            try:
+                with open(tmp, "w", encoding="utf-8") as f:
+                    f.write(_format_status(rt) + "\n")
+                os.replace(tmp, status_path)
+            except OSError:
+                pass
+            await asyncio.sleep(1.0)
+
+    async def _setup_ingest(rt):
+        nonlocal status_task
+        loop = asyncio.get_running_loop()
+        for stream_name, port in ingest_map.items():
+            tr, _ = await loop.create_datagram_endpoint(
+                lambda s=stream_name: _IngestProtocol(rt, s),
+                local_addr=("127.0.0.1", port),
+            )
+            ingest_transports.append(tr)
+            print(f"[{a.name}] Ingestao FFmpeg ativa em 127.0.0.1:{port} -> stream '{stream_name}'",
+                  flush=True)
+        status_task = asyncio.create_task(_status_loop(rt))
+        if sys.stdin is not None and sys.stdin.isatty():
+            print(f"[{a.name}] Consola interativa ativa (escreve 'help' + Enter)", flush=True)
+
+    try:
+        await runtime.serve(
+            logic, a.name, a.bind, a.port, a.trace,
+            on_ready=_setup_ingest,
+            on_line=_handle_node_cmd,
+        )
+    finally:
+        if status_task is not None:
+            status_task.cancel()
+        for tr in ingest_transports:
+            tr.close()
 
     async def _setup_ingest(rt):
         loop = asyncio.get_running_loop()
