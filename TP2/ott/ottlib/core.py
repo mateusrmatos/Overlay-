@@ -454,7 +454,7 @@ class Node:
             r.last_updated = now
             self._propagar_advert(acts, r, exceto=None)
 
-def _propagar_advert(self, acts, r, exceto=None):
+    def _propagar_advert(self, acts, r, exceto=None):
         """Inundacao controlada (Split Horizon): envia ADVERT com o custo deste no a todos os
         vizinhos vivos, exceto a quem enviou (`exceto`), a propria origem atual e ao servidor."""
         if self.no_transit and not r.local:                               # <--- NOVO
