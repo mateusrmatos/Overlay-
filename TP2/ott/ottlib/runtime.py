@@ -8,9 +8,11 @@ Um unico socket UDP por no, ligado a 0.0.0.0:porta. Todas as mensagens saem por 
 a porta de origem e a porta de escuta e as respostas voltam ao mesmo sitio.
 """
 import asyncio
+import signal
+import sys
 import time
 
-from . import core, wire
+from . import core, estado, wire
 
 
 class Runtime(asyncio.DatagramProtocol):
@@ -75,8 +77,37 @@ class Runtime(asyncio.DatagramProtocol):
                 self.say(a.text)
 
 
-async def serve(logic, name, bind_ip, port, trace=False):
+async def _instala_estado(logic, bind_ip, status_port):
+    """Mostrar a tabela de rotas do no: Enter no terminal, kill -USR1 <pid>, ou 'ott.py rotas/arvore'."""
+    loop = asyncio.get_running_loop()
+
+    def mostra():
+        print(estado.formata_tabela(logic.estado()), flush=True)
+
+    try:
+        await loop.create_datagram_endpoint(lambda: estado.Servidor(logic), local_addr=(bind_ip, status_port))
+    except OSError as e:
+        print(f"[aviso] sem servidor de estado na porta {status_port}: {e}", flush=True)
+    try:
+        loop.add_signal_handler(signal.SIGUSR1, mostra)
+    except (NotImplementedError, RuntimeError, ValueError):
+        pass
+    if sys.stdin is not None and sys.stdin.isatty():
+        def tecla():
+            if not sys.stdin.readline():           # EOF: deixa de ouvir o teclado
+                loop.remove_reader(sys.stdin.fileno())
+                return
+            mostra()
+        try:
+            loop.add_reader(sys.stdin.fileno(), tecla)
+        except (NotImplementedError, OSError, ValueError):
+            pass
+
+
+async def serve(logic, name, bind_ip, port, trace=False, status_port=None):
     loop = asyncio.get_running_loop()
     rt = Runtime(logic, name, trace)
     await loop.create_datagram_endpoint(lambda: rt, local_addr=(bind_ip, port))
+    if status_port and hasattr(logic, "estado"):
+        await _instala_estado(logic, bind_ip, status_port)
     await asyncio.Event().wait()          # corre ate Ctrl+C

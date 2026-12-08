@@ -58,7 +58,7 @@ class Pending:
 class Vizinho:
     """O que um no sabe de um vizinho: so isto. Nunca o grafo completo."""
     __slots__ = ("name", "addr", "alive", "last_heard", "rtt", "srtt",
-                 "last_data", "gap", "last_probe")
+                 "last_data", "gap", "last_probe", "suspeito", "suspeito_em")
 
     def __init__(self, name, addr):
         self.name, self.addr = name, addr
@@ -67,6 +67,8 @@ class Vizinho:
         self.last_data = None     # instante do ultimo DATA recebido deste vizinho
         self.gap = None           # media movel do intervalo entre DATA consecutivos
         self.last_probe = None    # instante do ultimo HELLO periodico enviado
+        self.suspeito = False     # ja reencaminhamos as rotas por silencio de dados (sem o dar como morto)
+        self.suspeito_em = None
 
     def __repr__(self):
         return f"Vizinho({self.name}, {self.addr}, {'vivo' if self.alive else 'sem contacto'})"
@@ -157,6 +159,23 @@ class Node:
         self._next_id = 1
         for s in streams:
             self.registar_stream_local(s)
+
+    # ------------------------------------------------------------ estado (so leitura, para a demo)
+    def estado(self):
+        """Resumo do que este no sabe, em tipos simples (JSON): vizinhos e tabela de rotas."""
+        inf = float("inf")
+        viz = [{"nome": v.name, "vivo": v.alive, "suspeito": v.suspeito, "visto": v.last_heard is not None,
+                "custo_ms": round(self.custo_ligacao(v.name), 2) if v.srtt else None,
+                "srtt_ms": round(v.srtt * 1000.0, 2) if v.srtt else None}
+               for v in sorted(self.vizinhos.values(), key=lambda v: v.name)]
+        rotas = [{"fluxo": r.stream, "servidor": r.server, "origem": r.origem,
+                  "custo": None if r.custo == inf else round(r.custo, 2),
+                  "estado": "ATIVA" if r.ativa else "INATIVA", "local": r.local,
+                  "cliente": r.consumo_local, "destinos": sorted(r.destinos),
+                  "alternativas": {k: round(c, 2) for k, (c, _s) in sorted(r.alternativas.items())},
+                  "seq": r.seq, "enviadas": r.frames_enviadas, "recebidas": r.frames_recebidas}
+                 for r in sorted(self.rotas.values(), key=lambda r: r.stream)]
+        return {"no": self.name, "estado": self.state, "vizinhos": viz, "rotas": rotas}
 
     # ------------------------------------------------------------ utilitarios
     def _new_id(self):
@@ -471,8 +490,15 @@ class Node:
         acts.append(SetTimer(("tick",), self._tick_period))
         self.probes = {m: pr for m, pr in self.probes.items() if now - pr[1] < self.dead_after}
         for v in self.vizinhos.values():
+            if v.suspeito and v.last_heard is not None and v.last_heard > v.suspeito_em:
+                v.suspeito = False
+                acts.append(Log(f"vizinho {v.name} voltou a dar sinal (estava so lento ou sem dados; nao tinha caido)"))
             if v.alive and v.last_heard is not None and now - v.last_heard > self._limite_silencio(v):
                 self._vizinho_caiu(acts, now, v)
+            elif v.alive and not v.suspeito and v.last_heard is not None:
+                lim = self._limite_reencaminho(v)
+                if lim is not None and now - v.last_heard > lim:
+                    self._reencaminhar_suave(acts, now, v)
             if any(p.kind == "HELLO" and p.peer == v.name for p in self.pending.values()):
                 continue
             if self.keepalive_dados and not self._deve_sondar(v, now):
@@ -481,9 +507,10 @@ class Node:
             mid = self._new_id()
             self.probes[mid] = (v.name, now)
             self._send(acts, v.addr, wire.enc_name_msg(wire.T_HELLO, mid, self.name))
-        if self.keepalive_dados:
-            self._refrescar_ativacoes(acts, now)
-            self._expirar_destinos(acts, now)
+        # soft state do ACTIVATE (sempre, nao so com o extra): um ACTIVATE perdido repete-se e um
+        # DEACTIVATE perdido deixa o destino expirar, por isso nunca ficam ramos ativos por engano
+        self._refrescar_ativacoes(acts, now)
+        self._expirar_destinos(acts, now)
         self._expirar_rotas(acts, now)
 
     # ------------------------------------------------------------ extra: dados como keepalive
@@ -518,22 +545,24 @@ class Node:
                        max(self.silence_min, self.silence_factor * v.gap))
         return None
 
+    def _limite_reencaminho(self, v):
+        """Silencio de dados (mais o prazo do HELLO de confirmacao sem ACK) a partir do qual
+        REENCAMINHAMOS as rotas que dependem de v. Nao o damos como morto: um aumento de latencia
+        (ex.: 1 s numa ligacao) tambem cala os dados durante esse tempo sem o vizinho ter caido."""
+        susp = self._suspeita_dados(v)
+        return None if susp is None else susp + self.silence_confirm
+
     def _limite_silencio(self, v):
-        """Silencio a partir do qual o vizinho e dado como caido.
-        Baseline: sempre dead_after. Com o extra: se o vizinho nos envia video, bastam alguns
-        intervalos entre pacotes sem dados (limitado por dead_after); se so recebe de nos, o
-        prazo e o do soft state (3 refrescos)."""
+        """Silencio a partir do qual o vizinho e dado como CAIDO. Baseline: dead_after.
+        Com o extra, a aresta de que dependemos (montante) continua a ser dada como caida so ao fim
+        de dead_after: a recuperacao rapida e o reencaminhamento (_limite_reencaminho), nao a morte.
+        Se so lhe enviamos dados, o prazo e o do soft state (3 refrescos)."""
         if not self.keepalive_dados:
             return self.dead_after
         montante, jusante = self._papeis(v)
-        limites = []
-        if montante:
-            susp = self._suspeita_dados(v)
-            # suspeita + prazo de confirmacao: so se da como morto se o HELLO tambem nao for respondido
-            limites.append(susp + self.silence_confirm if susp is not None else self.dead_after)
         if jusante and not montante:
-            limites.append(max(self.dead_after, 3 * self.refresh_interval))
-        return min(limites) if limites else self.dead_after
+            return max(self.dead_after, 3 * self.refresh_interval)
+        return self.dead_after
 
     def _deve_sondar(self, v, now):
         """HELLO periodico: todos os hello_interval nas arestas sem dados; so a cada
@@ -783,22 +812,40 @@ class Node:
                 self.remover_destino_rota(acts, r.stream, nome_viz)
 
             if r.origem == nome_viz:
+                self._failover_rota(acts, r, nome_viz)
+
+    def _failover_rota(self, acts, r, perdida, motivo=""):
+        """A origem `perdida` de r deixou de servir: muda para uma alternativa VIAVEL ou fica sem origem."""
+        tinha_jusante = r.tem_jusante
+        dist_viavel = r.custo      # custo que tinha pela origem perdida
+        # condicao de viabilidade (DUAL): a alternativa tem de anunciar um custo estritamente
+        # menor do que a minha distancia viavel, senao o caminho dela pode passar por mim (ciclo)
+        validas = {v: (c, s) for v, (c, s) in r.alternativas.items()
+                   if v in self.vizinhos and self.vizinhos[v].alive and c != float("inf")
+                   and (c - self.custo_ligacao(v)) < dist_viavel}
+        if validas:
+            melhor_v = min(validas, key=lambda v: validas[v][0])
+            r.origem, (r.custo, r.seq) = melhor_v, r.alternativas.pop(melhor_v)
+            acts.append(Log(f"failover da rota {r.stream}: nova origem {r.origem} (custo {r.custo:.1f}){motivo}"))
+            if tinha_jusante:
+                self._enviar_controlo_rota(acts, wire.T_ACTIVATE, r.origem, r.stream)
+            return True
+        r.origem, r.custo = None, float("inf")
+        acts.append(Log(f"rota {r.stream} perdeu a origem {perdida} e nao tem alternativas!{motivo}"))
+        return False
+
+    def _reencaminhar_suave(self, acts, now, v):
+        """Extra: os dados calaram-se e o HELLO de confirmacao nao foi respondido a tempo. Reencaminha
+        as rotas que dependem de v, mas NAO o da como morto (continua vivo ate dead_after): se era so
+        latencia alta, volta a dar sinal e nada de grave aconteceu."""
+        v.suspeito, v.suspeito_em = True, now
+        acts.append(Log(f"vizinho {v.name} sem dados e sem ACK ha {now - v.last_heard:.1f}s: "
+                        f"reencaminho as rotas que dependem dele (so dado como caido ao fim de {self.dead_after:.0f}s)"))
+        for r in self.rotas.values():
+            if not r.local and r.origem == v.name and r.ativa:
                 tinha_jusante = r.tem_jusante
-                dist_viavel = r.custo      # custo que tinha pela origem que morreu
-                # condicao de viabilidade (DUAL): a alternativa tem de anunciar um custo estritamente
-                # menor do que a minha distancia viavel, senao o caminho dela pode passar por mim (ciclo)
-                validas = {v: (c, s) for v, (c, s) in r.alternativas.items()
-                           if v in self.vizinhos and self.vizinhos[v].alive and c != float("inf")
-                           and (c - self.custo_ligacao(v)) < dist_viavel}
-                if validas:
-                    melhor_v = min(validas, key=lambda v: validas[v][0])
-                    r.origem, (r.custo, r.seq) = melhor_v, r.alternativas.pop(melhor_v)
-                    acts.append(Log(f"failover da rota {r.stream}: nova origem {r.origem} (custo {r.custo:.1f})"))
-                    if tinha_jusante:
-                        self._enviar_controlo_rota(acts, wire.T_ACTIVATE, r.origem, r.stream)
-                else:
-                    r.origem, r.custo = None, float("inf")
-                    acts.append(Log(f"rota {r.stream} perdeu a origem {nome_viz} e nao tem alternativas!"))
+                if self._failover_rota(acts, r, v.name, motivo=" [suspeita]") and tinha_jusante:
+                    self._enviar_controlo_rota(acts, wire.T_DEACTIVATE, v.name, r.stream)
 
     def _expirar_rotas(self, acts, now):
         if self.route_stale_after is None:

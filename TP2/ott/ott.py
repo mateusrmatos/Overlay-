@@ -28,7 +28,7 @@ import socket
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from ottlib import core, runtime, wire      # noqa: E402
+from ottlib import core, estado, runtime, wire   # noqa: E402
 from ottlib.sim import Sim                  # noqa: E402
 from ottlib.topology import Topology        # noqa: E402
 
@@ -94,7 +94,8 @@ async def _run_node(a, logic):
         print(f"[{a.name}] Ingestao FFmpeg ativa em 127.0.0.1:{a.ingest_port} -> stream '{stream_alvo}'",
               flush=True)
     try:
-        await runtime.serve(logic, a.name, a.bind, a.port, a.trace)
+        await runtime.serve(logic, a.name, a.bind, a.port, a.trace,
+                            None if a.sem_estado else a.port + estado.DELTA_PORTA_ESTADO)
     finally:
         if ingest_transport is not None:
             ingest_transport.close()
@@ -125,6 +126,35 @@ def cmd_node(a):
     if a.player_port and a.watch:
         print(f"[{a.name}] Saida de video ativa para player local em 127.0.0.1:{a.player_port}", flush=True)
     asyncio.run(_run_node(a, logic))
+
+
+def _consulta_nos(a):
+    topo = Topology.load(a.topology)
+    nomes = a.no or sorted(topo.nodes)
+    desconhecidos = [n for n in nomes if n not in topo.nodes]
+    if desconhecidos:
+        raise SystemExit(f"nos desconhecidos: {', '.join(desconhecidos)}; conhecidos: {', '.join(sorted(topo.nodes))}")
+    enderecos = {n: (topo.nodes[n]["mgmt"], topo.port + estado.DELTA_PORTA_ESTADO) for n in nomes}
+    return asyncio.run(estado.consulta(enderecos, a.timeout))
+
+
+def cmd_rotas(a):
+    estados, faltam = _consulta_nos(a)
+    for n in sorted(estados):
+        print(estado.formata_tabela(estados[n]))
+        print()
+    if faltam:
+        print("sem resposta: " + ", ".join(sorted(faltam)))
+
+
+def cmd_arvore(a):
+    estados, faltam = _consulta_nos(a)
+    print(estado.formata_arvore(estados, a.stream, faltam))
+    if a.tabelas:
+        print()
+        for n in sorted(estados):
+            print(estado.formata_tabela(estados[n]))
+            print()
 
 
 def cmd_sim(a):
@@ -184,11 +214,26 @@ def main():
     n.add_argument("--player-port", type=int, default=0,
                    help="porta UDP local para onde o Cliente envia o video recebido (ex. 9999)")
     n.add_argument("--trace", action="store_true")
+    n.add_argument("--sem-estado", action="store_true",
+                   help="nao abre o servidor de estado (porta overlay+100); Enter/SIGUSR1 mostram a tabela de rotas")
     n.add_argument("--keepalive", action="store_true",
                    help="extra: os dados fazem de keepalive nas arestas ativas (menos HELLO, falha detetada mais depressa)")
     n.add_argument("--data-interval", type=float, default=1.0,
                    help="servidor: intervalo entre pacotes DATA de teste (s)")
     n.set_defaults(fn=cmd_node)
+
+    r = sub.add_parser("rotas", help="mostra a tabela de rotas de um ou mais nos (todos se nao indicar)")
+    r.add_argument("--topology", required=True)
+    r.add_argument("no", nargs="*", help="nomes dos nos (ex.: O6 C3)")
+    r.add_argument("--timeout", type=float, default=0.8)
+    r.set_defaults(fn=cmd_rotas)
+
+    t = sub.add_parser("arvore", help="desenha a arvore ativa de cada stream (consulta todos os nos)")
+    t.add_argument("--topology", required=True)
+    t.add_argument("--stream", help="so esta stream")
+    t.add_argument("--tabelas", action="store_true", help="imprime tambem a tabela de cada no")
+    t.add_argument("--timeout", type=float, default=0.8)
+    t.set_defaults(fn=cmd_arvore, no=None)
 
     s = sub.add_parser("sim")
     s.add_argument("--topology", required=True)
