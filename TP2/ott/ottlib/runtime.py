@@ -1,11 +1,12 @@
-"""Executor de rede real (asyncio + UDP) - Marco 1.
+"""Executor de rede real (asyncio + UDP) - Marco 1, 2, Multi-stream & Consola Interativa.
 
 Faz para o mundo real o que o sim.py faz para o mundo simulado: pega nas ACOES devolvidas
 pelo nucleo (core.py) e executa-as com um socket UDP e com loop.call_later.
 Nao contem logica de protocolo.
 
-Um unico socket UDP por no, ligado a 0.0.0.0:porta. Todas as mensagens saem por ele, por isso
-a porta de origem e a porta de escuta e as respostas voltam ao mesmo sitio.
+Um unico socket UDP por no, ligado a 0.0.0.0:porta. Todas as mensagens (incluindo DATA
+injetados pelo FFmpeg) saem por ele, por isso a porta de origem e a porta de escuta e as
+respostas voltam ao mesmo sitio.
 """
 import asyncio
 import signal
@@ -21,6 +22,7 @@ class Runtime(asyncio.DatagramProtocol):
         self.transport = None
         self.timers = {}
         self.t0 = time.monotonic()
+        self.stop_event = None
 
     # --------------------------------------------------------------- relogio e log
     def now(self):
@@ -78,7 +80,7 @@ class Runtime(asyncio.DatagramProtocol):
 
 
 async def _instala_estado(logic, bind_ip, status_port):
-    """Mostrar a tabela de rotas do no: Enter no terminal, kill -USR1 <pid>, ou 'ott.py rotas/arvore'."""
+    """Servidor UDP de estado (ott.py rotas/arvore) e kill -USR1 <pid> para ver a tabela de rotas."""
     loop = asyncio.get_running_loop()
 
     def mostra():
@@ -92,22 +94,47 @@ async def _instala_estado(logic, bind_ip, status_port):
         loop.add_signal_handler(signal.SIGUSR1, mostra)
     except (NotImplementedError, RuntimeError, ValueError):
         pass
-    if sys.stdin is not None and sys.stdin.isatty():
-        def tecla():
-            if not sys.stdin.readline():           # EOF: deixa de ouvir o teclado
-                loop.remove_reader(sys.stdin.fileno())
-                return
-            mostra()
-        try:
-            loop.add_reader(sys.stdin.fileno(), tecla)
-        except (NotImplementedError, OSError, ValueError):
-            pass
 
 
-async def serve(logic, name, bind_ip, port, trace=False, status_port=None):
+async def serve(logic, name, bind_ip, port, trace=False, on_ready=None, on_line=None, status_port=None):
     loop = asyncio.get_running_loop()
     rt = Runtime(logic, name, trace)
-    await loop.create_datagram_endpoint(lambda: rt, local_addr=(bind_ip, port))
-    if status_port and hasattr(logic, "estado"):
-        await _instala_estado(logic, bind_ip, status_port)
-    await asyncio.Event().wait()          # corre ate Ctrl+C
+    rt.stop_event = asyncio.Event()
+    transport, _ = await loop.create_datagram_endpoint(lambda: rt, local_addr=(bind_ip, port))
+    stdin_fd = None
+    try:
+        if status_port and hasattr(logic, "estado"):
+            await _instala_estado(logic, bind_ip, status_port)
+        if on_ready is not None:
+            await on_ready(rt)
+        if on_line is not None and sys.stdin is not None and sys.stdin.isatty():
+            try:
+                fd = sys.stdin.fileno()
+
+                def _on_stdin():
+                    line = sys.stdin.readline()
+                    if not line:
+                        loop.remove_reader(fd)
+                        return
+                    cmd = line.strip()
+                    if cmd:
+                        try:
+                            on_line(rt, cmd)
+                        except Exception as e:
+                            rt.say(f"erro no comando: {e}")
+
+                loop.add_reader(fd, _on_stdin)
+                stdin_fd = fd
+            except (ValueError, OSError, NotImplementedError):
+                stdin_fd = None
+        await rt.stop_event.wait()            # corre ate Ctrl+C ou comando 'quit'
+    finally:
+        if stdin_fd is not None:
+            try:
+                loop.remove_reader(stdin_fd)
+            except Exception:
+                pass
+        for h in rt.timers.values():
+            h.cancel()
+        rt.timers.clear()
+        transport.close()

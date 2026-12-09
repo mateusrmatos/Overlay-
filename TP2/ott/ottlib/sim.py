@@ -77,7 +77,7 @@ class Sim:
                 nome, self.topo.boot_addr,
                 streams=info.get("streams", ()),
                 watch=info.get("watch", ()),
-                **self.node_opts,
+                **{**self.node_opts, **({"no_transit": True} if info.get("no_transit") else {})},
             )
         self._exec(nome, logic.start(self.now))
 

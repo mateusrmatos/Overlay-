@@ -1,4 +1,4 @@
-"""Nucleo do protocolo (sans-I/O) - Marco 1, 2, Dados & Metrica Dinamica SRTT.
+"""Nucleo do protocolo (sans-I/O) - Marco 1, 2, Dados, Multi-stream & ABR Simplificado.
 
 Ideia central: este modulo NAO abre sockets, NAO dorme, NAO le o relogio.
 Recebe EVENTOS (arrancar, chegou um pacote, expirou um temporizador) e devolve ACOES
@@ -20,9 +20,13 @@ Log = namedtuple("Log", "text")
 # ------------------------------------------------------------------ parametros
 REGISTER_RTO0, REGISTER_RTO_MAX, REGISTER_TRIES = 0.5, 4.0, 10
 HELLO_RTO0, HELLO_RTO_MAX, HELLO_TRIES = 0.2, 4.0, 5
+CTRL_RTO0, CTRL_RTO_MAX, CTRL_TRIES = 0.3, 1.5, 4     # retransmissao de ACTIVATE/DEACTIVATE
 
 HELLO_INTERVAL, HELLO_DEAD_AFTER = 1.0, 3.0
 RTT_ALPHA = 0.125
+LOSS_ALPHA = 0.125             # media movel exponencial para perda de sondas HELLO
+LOSS_DEADZONE = 0.02           # abaixo de 2% ignora ruido residual de perda
+LOSS_PENALTY_MS = 200.0        # penalizacao aditiva (ms) para links locais com perda
 
 # Flood periodico de rotas (Servidor -> Rede) e tempo de expiracao (3 periodos)
 ADVERT_INTERVAL = 2.0
@@ -31,10 +35,21 @@ ROUTE_STALE_AFTER = 6.0
 # Intervalo de emissao de pacotes DATA de teste quando uma stream local esta ATIVA
 DATA_INTERVAL = 1.0
 
-# Metrica dinamica baseada no atraso medido (SRTT em ms) e margem de histerese (15%)
+# Metrica dinamica baseada no atraso medido (SRTT em ms) + perda e margem de histerese (15%)
 DEFAULT_LINK_COST_MS = 100.0   # custo temporario antes da primeira sonda medir o SRTT
 MIN_LINK_COST_MS = 0.5         # piso minimo (evita custo 0 em ligacoes locais sem atraso)
 ROUTE_HYSTERESIS = 0.15        # so troca de origem se a alternativa for >= 15% mais rapida
+
+# Extra ABR (Adaptive Bitrate por pares HD <-> SD no cliente)
+ABR_WINDOW = 2.0               # janela de medicao de perda (s)
+ABR_GRACE_S = 2.0              # periodo de estabilizacao apos troca de qualidade (s)
+ABR_DOWN_LOSS = 0.10           # baixa HD -> SD se perda >= 10%
+ABR_STALL_S = 2.5              # baixa HD -> SD se HD ficar sem pacotes 2.5s
+ABR_UP_LOSS = 0.02             # SD tem de estar <= 2% de perda para contar como estavel
+ABR_UP_WAIT0 = 15.0            # espera inicial em SD antes de tentar subir para HD (s)
+ABR_UP_WAIT_MAX = 60.0         # teto do backoff exponencial de subida (s)
+ABR_RESET_WAIT_S = 10.0        # tempo estavel em HD para repor backoff inicial (s)
+ABR_MIN_PKTS = 10              # minimo de pacotes na janela para decidir
 
 # estados do no
 INIT, REGISTERING, JOINED, ORPHAN = "INIT", "REGISTERING", "JOINED", "ORPHAN"
@@ -57,13 +72,14 @@ class Pending:
 
 class Vizinho:
     """O que um no sabe de um vizinho: so isto. Nunca o grafo completo."""
-    __slots__ = ("name", "addr", "alive", "last_heard", "rtt", "srtt",
+    __slots__ = ("name", "addr", "alive", "last_heard", "rtt", "srtt", "min_rtt", "loss",
                  "last_data", "gap", "last_probe", "suspeito", "suspeito_em")
 
     def __init__(self, name, addr):
         self.name, self.addr = name, addr
         self.alive, self.last_heard = False, None
-        self.rtt = self.srtt = None
+        self.rtt = self.srtt = self.min_rtt = None
+        self.loss = 0.0           # taxa de perda estimada nas sondas HELLO (0.0 a 1.0)
         self.last_data = None     # instante do ultimo DATA recebido deste vizinho
         self.gap = None           # media movel do intervalo entre DATA consecutivos
         self.last_probe = None    # instante do ultimo HELLO periodico enviado
@@ -74,12 +90,47 @@ class Vizinho:
         return f"Vizinho({self.name}, {self.addr}, {'vivo' if self.alive else 'sem contacto'})"
 
 
+class ABRRegra:
+    """Estado local de adaptacao HD <-> SD para um canal no cliente (sem conhecimento global)."""
+    __slots__ = (
+        "hd", "sd", "atual", "win_start", "win_rx", "win_lost",
+        "last_seq", "last_rx", "last_switch", "healthy_since",
+        "upgrade_wait", "tentou_subir", "ultima_perda",
+    )
+
+    def __init__(self, hd, sd):
+        self.hd = hd
+        self.sd = sd
+        self.atual = hd
+        self.win_start = None
+        self.win_rx = 0
+        self.win_lost = 0
+        self.last_seq = None
+        self.last_rx = None
+        self.last_switch = None
+        self.healthy_since = None
+        self.upgrade_wait = ABR_UP_WAIT0
+        self.tentou_subir = False
+        self.ultima_perda = 0.0
+
+    def reset_janela(self, nova_stream, now):
+        self.atual = nova_stream
+        self.win_start = None
+        self.win_rx = 0
+        self.win_lost = 0
+        self.last_seq = None
+        self.last_rx = None
+        self.last_switch = now
+        self.healthy_since = None
+        self.ultima_perda = 0.0
+
+
 class Rota:
     """Entrada na tabela de encaminhamento para um fluxo (stream).
     Mantem a rota principal (origem, custo), caminhos alternativos e contadores de dados."""
     __slots__ = (
         "stream", "server", "origem", "custo", "seq", "last_updated",
-        "destinos", "alternativas", "local", "consumo_local",
+        "destinos", "alternativas", "seq_por_srv", "local", "consumo_local",
         "frames_enviadas", "frames_recebidas", "ultima_frame", "visto",
     )
 
@@ -91,7 +142,10 @@ class Rota:
         self.seq = seq
         self.last_updated = now
         self.destinos = set()
-        self.alternativas = {}
+        self.alternativas = {}    # vizinho -> (custo, seq, server)
+        self.seq_por_srv = {}     # server -> (ultimo_seq, last_updated)
+        if not local and server is not None and seq is not None:
+            self.seq_por_srv[server] = (seq, now)
         self.local = local
         self.consumo_local = False
         self.frames_enviadas = 0
@@ -128,9 +182,11 @@ class Node:
     def __init__(self, name, boot_addr, hello_interval=HELLO_INTERVAL, dead_after=HELLO_DEAD_AFTER,
                  advert_interval=ADVERT_INTERVAL, route_stale_after=ROUTE_STALE_AFTER,
                  data_interval=DATA_INTERVAL, streams=(), watch=(), player_addr=None,
+                 player_addrs=None, ingested_streams=(), abr_pairs=(),
                  metric="srtt", hysteresis=ROUTE_HYSTERESIS,
                  keepalive_dados=False, tick_interval=None, active_hello_interval=10.0,
-                 refresh_interval=3.0, silence_factor=4.0, silence_min=0.5, silence_confirm=0.3):
+                 refresh_interval=3.0, silence_factor=4.0, silence_min=0.5, silence_confirm=0.3,
+                 no_transit=False):                                       # <--- NOVO
         self.name = name
         self.boot_addr = tuple(boot_addr)
         self.hello_interval, self.dead_after = hello_interval, dead_after
@@ -142,20 +198,28 @@ class Node:
         self.active_hello_interval = active_hello_interval   # HELLO esparso nas arestas com dados
         self.refresh_interval = refresh_interval             # periodo do ACTIVATE (soft state)
         self.silence_factor, self.silence_min = silence_factor, silence_min
-        self.silence_confirm = silence_confirm               # prazo para o HELLO de confirmacao
+        self.silence_confirm = silence_confirm               # piso minimo para confirmacao HELLO
         if tick_interval is None:
             tick_interval = min(hello_interval, silence_min / 2) if keepalive_dados else hello_interval
         self._tick_period = tick_interval
         self._ultimo_refresh = 0.0
         self.player_addr = tuple(player_addr) if player_addr else None
+        self.player_addrs = {s: tuple(addr) for s, addr in (player_addrs or {}).items()}
+        self.ingested_streams = set(ingested_streams)
         self.metric = metric
         self.hysteresis = hysteresis
+        self.no_transit = bool(no_transit)                                # <--- NOVO
         self.state = INIT
         self.vizinhos = {}        # nome -> Vizinho
         self.rotas = {}           # stream -> Rota (Tabela de Rotas)
         self.pending = {}         # msg_id -> Pending (mensagens fiaveis)
         self.probes = {}          # msg_id -> (nome, t_envio): HELLO periodico
         self.desejadas = set(watch)  # streams que este no (cliente) quer consumir
+        self.abr_regras = []      # lista de ABRRegra (extra ABR HD <-> SD)
+        for hd, sd in abr_pairs:
+            self.abr_regras.append(ABRRegra(hd, sd))
+            self.desejadas.add(hd)
+            self.desejadas.discard(sd)
         self._next_id = 1
         for s in streams:
             self.registar_stream_local(s)
@@ -172,7 +236,7 @@ class Node:
                   "custo": None if r.custo == inf else round(r.custo, 2),
                   "estado": "ATIVA" if r.ativa else "INATIVA", "local": r.local,
                   "cliente": r.consumo_local, "destinos": sorted(r.destinos),
-                  "alternativas": {k: round(c, 2) for k, (c, _s) in sorted(r.alternativas.items())},
+                  "alternativas": {k: round(t[0], 2) for k, t in sorted(r.alternativas.items())},
                   "seq": r.seq, "enviadas": r.frames_enviadas, "recebidas": r.frames_recebidas}
                  for r in sorted(self.rotas.values(), key=lambda r: r.stream)]
         return {"no": self.name, "estado": self.state, "vizinhos": viz, "rotas": rotas}
@@ -193,6 +257,10 @@ class Node:
             if v.addr[0] == ip:
                 return v
         return None
+
+    def _player_para(self, stream):
+        """Devolve o endereco UDP do player local para `stream` (especifico ou por omissao)."""
+        return self.player_addrs.get(stream, self.player_addr)
 
     def _send(self, acts, dst, data):
         """Unico ponto por onde sai um datagrama. Depois de JOINED/ORPHAN, o bootstrapper nao e contactado."""
@@ -265,10 +333,13 @@ class Node:
             if p.kind == "REGISTER":
                 self.state = ORPHAN
                 acts.append(Log(f"REGISTER sem resposta apos {p.tries} tentativas: desisto"))
-            else:
+            elif p.kind == "HELLO":
                 acts.append(Log(f"{p.kind} para {p.peer} sem ACK apos {p.tries} tentativas "
                                 f"(o vizinho pode ainda nao ter arrancado; continuo a sondar "
                                 f"a cada {self.hello_interval:g}s)"))
+            else:
+                viz, st = p.peer
+                acts.append(Log(f"{p.kind} [{st}] para {viz} sem ACK apos {p.tries} tentativas"))
             return
         p.tries += 1
         p.rto = min(p.rto * 2, p.rto_max)
@@ -298,7 +369,9 @@ class Node:
         acts.append(SetTimer(("tick",), self._tick_period))
         if any(r.local for r in self.rotas.values()):
             acts.append(SetTimer(("advert",), self.advert_interval))
-            if self.data_interval:
+            if self.data_interval and any(
+                r.local and r.stream not in self.ingested_streams for r in self.rotas.values()
+            ):
                 acts.append(SetTimer(("data",), self.data_interval))
 
     def _on_hello(self, acts, now, src, mid, payload):
@@ -338,6 +411,10 @@ class Node:
             v.last_heard = now
             if era_morto:
                 self._enviar_rotas_conhecidas_a(acts, v)
+        elif p.kind in ("ACTIVATE", "DEACTIVATE"):
+            v = self._vizinho_por_addr(src)
+            if v is not None:
+                v.last_heard = now
 
     # ------------------------------------------------------------ handlers Marco 2 (Flood e Rotas)
     def _on_advert(self, acts, now, src, mid, payload):
@@ -358,26 +435,28 @@ class Node:
             self._propagar_advert(acts, self.rotas[stream], exceto=v.name)
 
     def _on_activate(self, acts, now, src, mid, payload):
-        """Recebe pedido de ativacao de um vizinho a jusante."""
+        """Recebe pedido de ativacao de um vizinho a jusante e confirma com ACK (idempotente)."""
         stream = wire.dec_stream_msg(payload)
         v = self._vizinho_por_addr(src)
         if v is None:
             return
+        acts.append(Send(tuple(src), wire.enc_ack(mid)))
         v.last_heard = now
         r = self.rotas.get(stream)
         if r is not None and v.name in r.destinos:
-            r.visto[v.name] = now          # refresh: so renova o prazo do destino
+            r.visto[v.name] = now          # refresh ou retransmissao: renova o prazo do destino
             return
         self.adicionar_destino_rota(acts, stream, v.name)
         if r is not None:
             r.visto[v.name] = now
 
     def _on_deactivate(self, acts, now, src, mid, payload):
-        """Recebe cancelamento de stream de um vizinho a jusante."""
+        """Recebe cancelamento de stream de um vizinho a jusante e confirma com ACK (idempotente)."""
         stream = wire.dec_stream_msg(payload)
         v = self._vizinho_por_addr(src)
         if v is None:
             return
+        acts.append(Send(tuple(src), wire.enc_ack(mid)))
         v.last_heard = now
         self.remover_destino_rota(acts, stream, v.name)
 
@@ -395,12 +474,14 @@ class Node:
             self._propagar_advert(acts, r, exceto=None)
 
     def _propagar_advert(self, acts, r, exceto=None):
-        """Inundacao controlada: envia ADVERT com o custo deste no a todos os vizinhos vivos,
-        exceto ao que nos enviou o anuncio (`exceto`) e ao proprio servidor da stream."""
+        """Inundacao controlada (Split Horizon): envia ADVERT com o custo deste no a todos os
+        vizinhos vivos, exceto a quem enviou (`exceto`), a propria origem atual e ao servidor."""
+        if self.no_transit and not r.local:                               # <--- NOVO
+            return                                                        # <--- NOVO
         if not r.tem_montante or r.seq is None or r.custo == float("inf"):
             return
         for v in self.vizinhos.values():
-            if not v.alive or v.name == exceto or v.name == r.server:
+            if not v.alive or v.name == exceto or v.name == r.origem or v.name == r.server:
                 continue
             mid = self._new_id()
             self._send(acts, v.addr, wire.enc_advert(mid, r.stream, r.server, r.seq, r.custo))
@@ -418,8 +499,8 @@ class Node:
 
     # ------------------------------------------------------------ Plano de Dados (T_DATA)
     def _on_data_timer(self, acts, now):
-        """Emite pacotes DATA periodicos apenas para as streams locais que estejam ATIVAS."""
-        locais = [r for r in self.rotas.values() if r.local]
+        """Emite pacotes DATA periodicos apenas para streams locais ATIVAS sem ingestao externa."""
+        locais = [r for r in self.rotas.values() if r.local and r.stream not in self.ingested_streams]
         if not locais or not self.data_interval:
             return
         acts.append(SetTimer(("data",), self.data_interval))
@@ -445,8 +526,9 @@ class Node:
         if r.consumo_local:
             r.frames_recebidas += 1
             r.ultima_frame = frame_seq
-            if self.player_addr is not None:
-                acts.append(Send(self.player_addr, payload))
+            p_addr = self._player_para(stream)
+            if p_addr is not None:
+                acts.append(Send(p_addr, payload))
         return True
 
     def _on_data(self, acts, now, src, mid, payload):
@@ -459,10 +541,9 @@ class Node:
         self._nota_dados(v, now)
         r = self.rotas.get(stream)
 
-        # Se nao temos rota ativa ou o pacote veio de quem nao e a nossa origem atual:
-        # descartamos e enviamos DEACTIVATE para cortar o ramo desnecessario a montante.
+        # RPF: se nao temos rota ativa ou veio de quem nao e a origem atual, descarta e poda o ramo
         if r is None or r.local or not r.ativa or v.name != r.origem:
-            self._enviar_controlo_rota(acts, wire.T_DEACTIVATE, v.name, stream)
+            self._enviar_controlo_rota(acts, wire.T_DEACTIVATE, v.name, stream, fiavel=False)
             return
 
         r.frames_recebidas += 1
@@ -477,18 +558,178 @@ class Node:
                 f_mid = self._new_id()
                 self._send(acts, viz_dst.addr, wire.enc_data(f_mid, stream, frame_seq, body))
 
-        # Entrega ao cliente local (e encaminha o payload puro para o player FFplay/VLC se configurado)
+        # Entrega ao cliente local (encaminha o payload puro para o player da respetiva stream)
         if r.consumo_local:
-            if self.player_addr is not None:
-                acts.append(Send(self.player_addr, body))
-            if self.player_addr is None or r.frames_recebidas % 25 == 1:
+            if self.abr_regras:
+                self._abr_nota_frame(stream, frame_seq, now)
+            p_addr = self._player_para(stream)
+            if p_addr is not None:
+                acts.append(Send(p_addr, body))
+            if p_addr is None or r.frames_recebidas % 25 == 1:
                 acts.append(Log(f"DATA [{stream}] frame #{frame_seq} recebida via {v.name} "
                                 f"({len(body)}B, total={r.frames_recebidas})"))
 
+    # ------------------------------------------------------------ extra: ABR Simplificado (HD <-> SD)
+    def configurar_abr(self, acts, hd, sd, player_addr=None):
+        """Ativa adaptacao automatica HD <-> SD para este cliente."""
+        self.remover_abr(hd)
+        self.remover_abr(sd)
+        if player_addr is not None:
+            self.player_addrs[hd] = tuple(player_addr)
+            self.player_addrs[sd] = tuple(player_addr)
+        elif hd in self.player_addrs:
+            self.player_addrs[sd] = self.player_addrs[hd]
+        elif sd in self.player_addrs:
+            self.player_addrs[hd] = self.player_addrs[sd]
+        regra = ABRRegra(hd, sd)
+        self.abr_regras.append(regra)
+        self.deixar_stream(acts, sd)
+        self.pedir_stream(acts, hd)
+        acts.append(Log(f"ABR ativo: {hd} <-> {sd} (a iniciar em {hd})"))
+        return regra
+
+    def remover_abr(self, stream=None):
+        """Remove a regra ABR que contenha `stream` (ou todas se `stream` for None)."""
+        antes = len(self.abr_regras)
+        if stream is None:
+            self.abr_regras.clear()
+        else:
+            self.abr_regras = [r for r in self.abr_regras if stream not in (r.hd, r.sd)]
+        return antes - len(self.abr_regras)
+
+    def _abr_nota_frame(self, stream, frame_seq, now):
+        """Atualiza contadores locais da janela ABR com base apenas no frame_seq recebido."""
+        for regra in self.abr_regras:
+            if regra.atual != stream:
+                continue
+            regra.last_rx = now
+            if regra.last_switch is not None and (now - regra.last_switch) < ABR_GRACE_S:
+                regra.last_seq = frame_seq
+                regra.win_start = now
+                regra.win_rx = 0
+                regra.win_lost = 0
+                continue
+            if regra.win_start is None:
+                regra.win_start = now
+            if regra.last_seq is not None:
+                if frame_seq > regra.last_seq:
+                    salto = frame_seq - regra.last_seq - 1
+                    if salto < 5000:
+                        regra.win_lost += salto
+                    regra.last_seq = frame_seq
+                elif regra.last_seq - frame_seq > 1000:
+                    # Reinicio ou troca de servidor: re-sincroniza sem falso pico de perda
+                    regra.last_seq = frame_seq
+            else:
+                regra.last_seq = frame_seq
+            regra.win_rx += 1
+
+    def _abr_trocar(self, acts, regra, destino, now, motivo):
+        anterior = regra.atual
+        if anterior == destino:
+            return
+        if destino not in self.player_addrs and anterior in self.player_addrs:
+            self.player_addrs[destino] = self.player_addrs[anterior]
+        if destino == regra.sd:
+            # Se falhou pouco depois de tentar subir para HD, aplica backoff exponencial
+            if (regra.tentou_subir and regra.last_switch is not None
+                    and (now - regra.last_switch) < ABR_RESET_WAIT_S):
+                regra.upgrade_wait = min(ABR_UP_WAIT_MAX, regra.upgrade_wait * 2.0)
+            regra.tentou_subir = False
+        else:
+            regra.tentou_subir = True
+
+        acts.append(Log(f"ABR [{regra.hd}<->{regra.sd}]: {anterior} -> {destino} ({motivo})"))
+        self.deixar_stream(acts, anterior)
+        self.pedir_stream(acts, destino)
+        regra.reset_janela(destino, now)
+
+    def _abr_avaliar(self, acts, now):
+        """Avalia periodicamente as regras ABR no cliente (chamado a cada tick)."""
+        for regra in self.abr_regras:
+            r_atual = self.rotas.get(regra.atual)
+            if r_atual is None or not r_atual.consumo_local:
+                continue
+            if regra.last_switch is not None and (now - regra.last_switch) < ABR_GRACE_S:
+                continue
+
+            if regra.atual == regra.hd:
+                r_sd = self.rotas.get(regra.sd)
+                if r_sd is None or not r_sd.tem_montante:
+                    continue
+
+                # Paragem total em HD (apos ja ter recebido dados ou apos tentativa de subida)
+                sem_dados_pos_rx = (regra.last_rx is not None and (now - regra.last_rx) >= ABR_STALL_S)
+                sem_dados_pos_up = (
+                    regra.last_rx is None and regra.last_switch is not None
+                    and (now - regra.last_switch) >= ABR_GRACE_S + ABR_STALL_S
+                )
+                if sem_dados_pos_rx or sem_dados_pos_up:
+                    self._abr_trocar(acts, regra, regra.sd, now, "sem pacotes em HD (stall)")
+                    continue
+
+                if regra.win_start is not None and (now - regra.win_start) >= ABR_WINDOW:
+                    total = regra.win_rx + regra.win_lost
+                    if total >= ABR_MIN_PKTS:
+                        perda = regra.win_lost / total
+                        regra.ultima_perda = perda
+                        if perda >= ABR_DOWN_LOSS:
+                            self._abr_trocar(
+                                acts, regra, regra.sd, now,
+                                f"perda {perda * 100:.1f}% >= {ABR_DOWN_LOSS * 100:.0f}%"
+                            )
+                            continue
+                        if regra.healthy_since is None:
+                            regra.healthy_since = now
+                        elif (now - regra.healthy_since) >= ABR_RESET_WAIT_S:
+                            regra.upgrade_wait = ABR_UP_WAIT0
+                    regra.win_start = now
+                    regra.win_rx = 0
+                    regra.win_lost = 0
+            else:
+                r_hd = self.rotas.get(regra.hd)
+                hd_disponivel = r_hd is not None and r_hd.tem_montante
+                if regra.win_start is not None and (now - regra.win_start) >= ABR_WINDOW:
+                    total = regra.win_rx + regra.win_lost
+                    if total >= ABR_MIN_PKTS:
+                        perda = regra.win_lost / total
+                        regra.ultima_perda = perda
+                        if perda <= ABR_UP_LOSS:
+                            if regra.healthy_since is None:
+                                regra.healthy_since = now
+                        else:
+                            regra.healthy_since = None
+                    regra.win_start = now
+                    regra.win_rx = 0
+                    regra.win_lost = 0
+
+                if (hd_disponivel and regra.healthy_since is not None
+                        and (now - regra.healthy_since) >= regra.upgrade_wait):
+                    self._abr_trocar(
+                        acts, regra, regra.hd, now,
+                        f"{regra.sd} estavel ha {now - regra.healthy_since:.0f}s (subida para HD)"
+                    )
+
     # ------------------------------------------------------------ monitorizacao dos vizinhos
+    def _probe_timeout(self, v):
+        """Prazo a partir do qual uma sonda HELLO e considerada perdida (adaptativo ao SRTT)."""
+        if v is None or v.srtt is None:
+            return min(self.dead_after, 2.0)
+        return min(self.dead_after, max(2.0, 2.5 * v.srtt))
+
     def _on_tick(self, acts, now):
         acts.append(SetTimer(("tick",), self._tick_period))
-        self.probes = {m: pr for m, pr in self.probes.items() if now - pr[1] < self.dead_after}
+        # Sondas HELLO sem resposta dentro do prazo contam como amostra de perda na ligacao
+        novas_probes = {}
+        for m, (nome, t_envio) in self.probes.items():
+            v = self.vizinhos.get(nome)
+            if now - t_envio >= self._probe_timeout(v):
+                if v is not None and v.alive:
+                    v.loss = (1.0 - LOSS_ALPHA) * v.loss + LOSS_ALPHA * 1.0
+            else:
+                novas_probes[m] = (nome, t_envio)
+        self.probes = novas_probes
+
         for v in self.vizinhos.values():
             if v.suspeito and v.last_heard is not None and v.last_heard > v.suspeito_em:
                 v.suspeito = False
@@ -512,6 +753,8 @@ class Node:
         self._refrescar_ativacoes(acts, now)
         self._expirar_destinos(acts, now)
         self._expirar_rotas(acts, now)
+        if self.abr_regras:
+            self._abr_avaliar(acts, now)
 
     # ------------------------------------------------------------ extra: dados como keepalive
     def _nota_dados(self, v, now):
@@ -533,15 +776,20 @@ class Node:
                 jusante = True
         return montante, jusante
 
+    def _confirm_para(self, v):
+        """Prazo de confirmacao do HELLO sob suspeita de silencio, escalado pelo SRTT."""
+        if v.srtt is None:
+            return self.silence_confirm
+        return min(self.dead_after * 0.6, max(self.silence_confirm, 3.0 * v.srtt))
+
     def _suspeita_dados(self, v):
-        """Silencio de dados a partir do qual SUSPEITAMOS do vizinho a montante (None se nao se
-        aplica). Suspeitar nao e declarar a morte: silencio de dados tambem acontece quando o
-        vizinho esta vivo mas ficou sem dados dele (falha mais acima). Por isso confirma-se com HELLO."""
+        """Silencio de dados a partir do qual SUSPEITAMOS do vizinho a montante."""
         if not self.keepalive_dados:
             return None
         montante, _ = self._papeis(v)
         if montante and v.gap is not None:
-            return min(self.dead_after - self.silence_confirm,
+            confirm = self._confirm_para(v)
+            return min(self.dead_after - confirm,
                        max(self.silence_min, self.silence_factor * v.gap))
         return None
 
@@ -550,7 +798,7 @@ class Node:
         REENCAMINHAMOS as rotas que dependem de v. Nao o damos como morto: um aumento de latencia
         (ex.: 1 s numa ligacao) tambem cala os dados durante esse tempo sem o vizinho ter caido."""
         susp = self._suspeita_dados(v)
-        return None if susp is None else susp + self.silence_confirm
+        return None if susp is None else susp + self._confirm_para(v)
 
     def _limite_silencio(self, v):
         """Silencio a partir do qual o vizinho e dado como CAIDO. Baseline: dead_after.
@@ -565,14 +813,13 @@ class Node:
         return self.dead_after
 
     def _deve_sondar(self, v, now):
-        """HELLO periodico: todos os hello_interval nas arestas sem dados; so a cada
-        active_hello_interval (para o RTT) nas arestas onde o video ja prova que esta viva."""
+        """HELLO periodico: todos os hello_interval nas arestas sem dados; esparso nas ativas."""
         if v.last_probe is None:
             return True
         susp = self._suspeita_dados(v)
         if susp is not None and v.last_heard is not None and now - v.last_heard > susp:
-            # os dados calaram-se: confirma ja, com um HELLO (e repete ate haver resposta)
-            return now - v.last_probe >= self.silence_confirm / 2 - 1e-9
+            confirm = self._confirm_para(v)
+            return now - v.last_probe >= confirm / 2 - 1e-9
         montante, jusante = self._papeis(v)
         com_dados = (montante and v.last_data is not None
                      and now - v.last_data <= self._limite_silencio(v))
@@ -587,7 +834,7 @@ class Node:
         self._ultimo_refresh = now
         for r in self.rotas.values():
             if r.ativa and not r.local and r.origem is not None:
-                self._enviar_controlo_rota(acts, wire.T_ACTIVATE, r.origem, r.stream)
+                self._enviar_controlo_rota(acts, wire.T_ACTIVATE, r.origem, r.stream, fiavel=False)
 
     def _expirar_destinos(self, acts, now):
         """Soft state: um destino que deixou de renovar o ACTIVATE durante 3 periodos e apagado."""
@@ -604,7 +851,9 @@ class Node:
         if v is None or v.addr[0] != src[0]:
             return
         v.rtt = now - t_envio
-        v.srtt = v.rtt if v.srtt is None else (1 - RTT_ALPHA) * v.srtt + RTT_ALPHA * v.rtt
+        v.srtt = v.rtt if v.srtt is None else (1.0 - RTT_ALPHA) * v.srtt + RTT_ALPHA * v.rtt
+        v.min_rtt = v.rtt if v.min_rtt is None else min(v.min_rtt, v.rtt)
+        v.loss = (1.0 - LOSS_ALPHA) * v.loss
         era_morto = not v.alive
         if era_morto:
             voltou = v.last_heard is not None
@@ -617,8 +866,14 @@ class Node:
     def _vizinho_caiu(self, acts, now, v):
         acts.append(Log(f"vizinho {v.name} CAIU (sem sinal ha {now - v.last_heard:.1f}s)"))
         v.alive = False
-        v.rtt = v.srtt = None
-        self._remover_vizinho_das_rotas(acts, v.name)
+        v.rtt = v.srtt = v.min_rtt = None
+        v.loss = 0.0
+        v.last_data = v.gap = None
+        # Cancela comandos de controlo pendentes para este vizinho morto
+        for old_mid in [m for m, p in self.pending.items()
+                        if p.kind in ("ACTIVATE", "DEACTIVATE") and p.peer[0] == v.name]:
+            self._settle(acts, old_mid)
+        self._remover_vizinho_das_rotas(acts, v.name, now)
 
     # ------------------------------------------------------------ tabela de rotas
     def custo_ligacao(self, nome_vizinho):
@@ -628,7 +883,12 @@ class Node:
         if v is None or v.srtt is None:
             return DEFAULT_LINK_COST_MS
         # v.srtt esta em segundos (ida e volta); dividimos por 2 para atraso unidirecional em ms
-        return max(MIN_LINK_COST_MS, v.srtt * 500.0)
+        base_ms = max(MIN_LINK_COST_MS, v.srtt * 500.0)
+        if v.loss < LOSS_DEADZONE:
+            return base_ms
+        # Metrica composta: atraso escalado por ETX + penalizacao aditiva de perda
+        fator = 1.0 / max(0.05, 1.0 - v.loss)
+        return base_ms * fator + LOSS_PENALTY_MS * v.loss
 
     def _melhor_com_histerese(self, novo_custo, custo_atual):
         """Evita oscilacoes por ruido: exige que a nova rota seja melhor pelo menos na margem de histerese."""
@@ -636,14 +896,33 @@ class Node:
             return True
         return novo_custo < custo_atual * (1.0 - self.hysteresis)
 
-    def _enviar_controlo_rota(self, acts, tipo, nome_vizinho, stream):
+    def _srv_fresco(self, r, srv, now):
+        info = r.seq_por_srv.get(srv)
+        if info is None:
+            return False
+        if self.route_stale_after is None:
+            return True
+        return (now - info[1]) <= self.route_stale_after
+
+    def _enviar_controlo_rota(self, acts, tipo, nome_vizinho, stream, fiavel=True):
         if nome_vizinho is None:
             return
         v = self.vizinhos.get(nome_vizinho)
         if v is None:
             return
+        # Cancela ACTIVATE/DEACTIVATE anterior pendente para o mesmo (vizinho, stream)
+        alvo = (nome_vizinho, stream)
+        for old_mid in [m for m, p in self.pending.items()
+                        if p.kind in ("ACTIVATE", "DEACTIVATE") and p.peer == alvo]:
+            self._settle(acts, old_mid)
         mid = self._new_id()
-        self._send(acts, v.addr, wire.enc_stream_msg(tipo, mid, stream))
+        pkt = wire.enc_stream_msg(tipo, mid, stream)
+        if fiavel:
+            kind = "ACTIVATE" if tipo == wire.T_ACTIVATE else "DEACTIVATE"
+            self._send_reliable(acts, v.addr, mid, pkt,
+                                CTRL_RTO0, CTRL_RTO_MAX, CTRL_TRIES, kind, peer=alvo)
+        else:
+            self._send(acts, v.addr, pkt)
 
     def registar_stream_local(self, stream):
         r = self.rotas.get(stream)
@@ -680,6 +959,29 @@ class Node:
             self._enviar_controlo_rota(acts, wire.T_DEACTIVATE, r.origem, stream)
         return estava_ativa and not r.ativa
 
+    def _promover_melhor_alternativa(self, acts, r, now, motivo):
+        """Verifica se alguma alternativa viva e fresca bate a origem atual (com histerese)."""
+        candidatas = {}
+        for v, (c, s, srv) in r.alternativas.items():
+            if v not in self.vizinhos or not self.vizinhos[v].alive or c == float("inf"):
+                continue
+            fresca = (srv == r.server and s == r.seq) or (srv != r.server and self._srv_fresco(r, srv, now))
+            if fresca and self._melhor_com_histerese(c, r.custo):
+                candidatas[v] = (c, s, srv)
+        if not candidatas:
+            return False
+        origem_antiga = r.origem
+        melhor_v = min(candidatas, key=lambda v: candidatas[v][0])
+        if origem_antiga is not None and r.custo != float("inf"):
+            r.alternativas[origem_antiga] = (r.custo, r.seq, r.server)
+        c, s, srv = r.alternativas.pop(melhor_v)
+        r.origem, r.custo, r.seq, r.server = melhor_v, c, s, srv
+        if srv in r.seq_por_srv:
+            r.last_updated = r.seq_por_srv[srv][1]
+        acts.append(Log(f"{motivo} na rota {r.stream}: {origem_antiga} -> {r.origem} "
+                        f"(srv={r.server}, {r.custo:.1f}ms)"))
+        return True
+
     def atualizar_rota(self, acts, stream, server, vizinho_origem, custo_anunciado, seq, now=0.0):
         if vizinho_origem not in self.vizinhos or server == self.name or custo_anunciado == float("inf"):
             return False
@@ -696,28 +998,77 @@ class Node:
         if r.local:
             return False
 
+        # Caso 2: Anuncio de OUTRO servidor (ex.: S2 enquanto usamos S1) -> valida seq proprio desse servidor
+        if r.server != server:
+            srv_info = r.seq_por_srv.get(server)
+            if srv_info is not None:
+                last_seq = srv_info[0]
+                if seq != last_seq and not _seq_mais_recente(seq, last_seq):
+                    return False
+                if _seq_mais_recente(seq, last_seq) or seq == last_seq:
+                    r.seq_por_srv[server] = (seq, now)
+            else:
+                r.seq_por_srv[server] = (seq, now)
+
+            eh_mesma_origem = (vizinho_origem == r.origem)
+            melhor_alternativa = (r.origem is None) or self._melhor_com_histerese(novo_custo, r.custo)
+
+            if eh_mesma_origem or melhor_alternativa:
+                origem_antiga = r.origem
+                tinha_jusante = r.tem_jusante
+                if not eh_mesma_origem and origem_antiga is not None and r.custo != float("inf"):
+                    r.alternativas[origem_antiga] = (r.custo, r.seq, r.server)
+                r.alternativas.pop(vizinho_origem, None)
+                r.server = server
+                r.seq = seq
+                r.last_updated = now
+                r.origem = vizinho_origem
+                r.custo = novo_custo
+                if eh_mesma_origem:
+                    self._promover_melhor_alternativa(acts, r, now, f"troca apos mudanca de srv (seq={seq})")
+                acts.append(Log(f"troca de servidor (seq={seq}): {r}"))
+                if tinha_jusante and r.origem != origem_antiga:
+                    self._enviar_controlo_rota(acts, wire.T_ACTIVATE, r.origem, stream)
+                    if origem_antiga is not None:
+                        self._enviar_controlo_rota(acts, wire.T_DEACTIVATE, origem_antiga, stream)
+                return True
+
+            antigo = r.alternativas.get(vizinho_origem)
+            if (antigo is None or (antigo[2] == server and (antigo[1] != seq or novo_custo < antigo[0]))
+                    or novo_custo < antigo[0]):
+                r.alternativas[vizinho_origem] = (novo_custo, seq, server)
+            return False
+
+        # Caso 3: Anuncio do MESMO servidor ativo (r.server == server)
         seq_novo = r.seq is None or _seq_mais_recente(seq, r.seq)
         seq_igual = r.seq is not None and seq == r.seq
 
         if not seq_novo and not seq_igual:
             return False
 
-        # Caso 2: Nova ronda de anuncio do servidor (seq mais recente)
+        # Atualiza registo de frescura deste servidor
+        srv_info = r.seq_por_srv.get(server)
+        if srv_info is None or seq == srv_info[0] or _seq_mais_recente(seq, srv_info[0]):
+            r.seq_por_srv[server] = (seq, now)
+
+        # Caso 3a: Nova ronda de anuncio do servidor (seq mais recente)
         if seq_novo:
             eh_mesma_origem = (vizinho_origem == r.origem)
             melhor_alternativa = (r.origem is None) or self._melhor_com_histerese(novo_custo, r.custo)
             if not (eh_mesma_origem or melhor_alternativa):
-                r.alternativas[vizinho_origem] = (novo_custo, seq)
+                r.alternativas[vizinho_origem] = (novo_custo, seq, server)
                 return False
 
             origem_antiga = r.origem
             tinha_jusante = r.tem_jusante
+            # Limpa alternativas obsoletas deste servidor, preservando alternativas frescas de outros servidores
             r.alternativas = {
-                v: (c, s) for v, (c, s) in r.alternativas.items()
-                if s is not None and (s == seq or _seq_mais_recente(s, seq))
+                v: (c, s, srv) for v, (c, s, srv) in r.alternativas.items()
+                if (srv == server and s is not None and (s == seq or _seq_mais_recente(s, seq)))
+                or (srv != server and self._srv_fresco(r, srv, now))
             }
             if not eh_mesma_origem and origem_antiga is not None and r.custo != float("inf"):
-                r.alternativas[origem_antiga] = (r.custo, r.seq)
+                r.alternativas[origem_antiga] = (r.custo, r.seq, r.server)
             r.alternativas.pop(vizinho_origem, None)
             r.server = server
             r.seq = seq
@@ -725,19 +1076,8 @@ class Node:
             r.origem = vizinho_origem
             r.custo = novo_custo
 
-            # Se a origem atual degradou nesta ronda, verifica se ja existe alternativa melhor com o mesmo seq
             if eh_mesma_origem:
-                alt_mesma_ronda = {
-                    v: (c, s) for v, (c, s) in r.alternativas.items()
-                    if s == seq and v in self.vizinhos and self.vizinhos[v].alive
-                    and self._melhor_com_histerese(c, r.custo)
-                }
-                if alt_mesma_ronda:
-                    melhor_v = min(alt_mesma_ronda, key=lambda v: alt_mesma_ronda[v][0])
-                    r.alternativas[r.origem] = (r.custo, seq)
-                    r.origem, (r.custo, _) = melhor_v, r.alternativas.pop(melhor_v)
-                    acts.append(Log(f"troca por atraso (seq={seq}) na rota {stream}: "
-                                    f"{origem_antiga} -> {r.origem} ({r.custo:.1f}ms)"))
+                self._promover_melhor_alternativa(acts, r, now, f"soft failover por degradacao (seq={seq})")
 
             acts.append(Log(f"rota atualizada (seq={seq}): {r}"))
             if tinha_jusante and r.origem != origem_antiga:
@@ -746,7 +1086,7 @@ class Node:
                     self._enviar_controlo_rota(acts, wire.T_DEACTIVATE, origem_antiga, stream)
             return True
 
-        # Caso 3: Mesmo seq (anuncio que chegou por outro caminho na mesma inundacao)
+        # Caso 3b: Mesmo seq (anuncio que chegou por outro caminho na mesma inundacao)
         if vizinho_origem == r.origem:
             r.last_updated = now
             if novo_custo < r.custo:
@@ -758,7 +1098,7 @@ class Node:
             origem_antiga = r.origem
             tinha_jusante = r.tem_jusante
             if origem_antiga is not None and r.custo != float("inf"):
-                r.alternativas[origem_antiga] = (r.custo, r.seq)
+                r.alternativas[origem_antiga] = (r.custo, r.seq, r.server)
             r.origem = vizinho_origem
             r.custo = novo_custo
             r.last_updated = now
@@ -770,10 +1110,10 @@ class Node:
                     self._enviar_controlo_rota(acts, wire.T_DEACTIVATE, origem_antiga, stream)
             return True
 
-        # Caso 4: Caminho mais longo ou dentro da margem de histerese -> guarda-se como alternativa
+        # Caminho mais longo ou dentro da margem de histerese -> guarda-se como alternativa
         antigo = r.alternativas.get(vizinho_origem)
-        if antigo is None or antigo[1] != seq or novo_custo < antigo[0]:
-            r.alternativas[vizinho_origem] = (novo_custo, seq)
+        if antigo is None or (antigo[2] == server and (antigo[1] != seq or novo_custo < antigo[0])) or novo_custo < antigo[0]:
+            r.alternativas[vizinho_origem] = (novo_custo, seq, server)
         return False
 
     def adicionar_destino_rota(self, acts, stream, vizinho_destino):
@@ -805,28 +1145,38 @@ class Node:
                 self._enviar_controlo_rota(acts, wire.T_DEACTIVATE, r.origem, stream)
         return desativou_agora
 
-    def _remover_vizinho_das_rotas(self, acts, nome_viz):
+    def _remover_vizinho_das_rotas(self, acts, nome_viz, now=0.0):
         for r in self.rotas.values():
             r.alternativas.pop(nome_viz, None)
             if nome_viz in r.destinos:
                 self.remover_destino_rota(acts, r.stream, nome_viz)
 
             if r.origem == nome_viz:
-                self._failover_rota(acts, r, nome_viz)
+                self._failover_rota(acts, r, nome_viz, now)
 
-    def _failover_rota(self, acts, r, perdida, motivo=""):
+    def _failover_rota(self, acts, r, perdida, now, motivo=""):
         """A origem `perdida` de r deixou de servir: muda para uma alternativa VIAVEL ou fica sem origem."""
         tinha_jusante = r.tem_jusante
         dist_viavel = r.custo      # custo que tinha pela origem perdida
-        # condicao de viabilidade (DUAL): a alternativa tem de anunciar um custo estritamente
-        # menor do que a minha distancia viavel, senao o caminho dela pode passar por mim (ciclo)
-        validas = {v: (c, s) for v, (c, s) in r.alternativas.items()
-                   if v in self.vizinhos and self.vizinhos[v].alive and c != float("inf")
-                   and (c - self.custo_ligacao(v)) < dist_viavel}
+        validas = {}
+        for v, (c, s, srv) in r.alternativas.items():
+            if v not in self.vizinhos or not self.vizinhos[v].alive or c == float("inf"):
+                continue
+            if srv == r.server:
+                # condicao de viabilidade (DUAL): evita ciclos dentro da mesma arvore
+                if (c - self.custo_ligacao(v)) < dist_viavel:
+                    validas[v] = (c, s, srv)
+            elif self._srv_fresco(r, srv, now):
+                # arvore independente de outro servidor (failover imediato S1 -> S2)
+                validas[v] = (c, s, srv)
         if validas:
             melhor_v = min(validas, key=lambda v: validas[v][0])
-            r.origem, (r.custo, r.seq) = melhor_v, r.alternativas.pop(melhor_v)
-            acts.append(Log(f"failover da rota {r.stream}: nova origem {r.origem} (custo {r.custo:.1f}){motivo}"))
+            c, s, srv = r.alternativas.pop(melhor_v)
+            r.origem, r.custo, r.seq, r.server = melhor_v, c, s, srv
+            if srv in r.seq_por_srv:
+                r.last_updated = r.seq_por_srv[srv][1]
+            acts.append(Log(f"failover da rota {r.stream}: nova origem {r.origem} "
+                            f"(srv={r.server}, custo {r.custo:.1f}){motivo}"))
             if tinha_jusante:
                 self._enviar_controlo_rota(acts, wire.T_ACTIVATE, r.origem, r.stream)
             return True
@@ -844,19 +1194,54 @@ class Node:
         for r in self.rotas.values():
             if not r.local and r.origem == v.name and r.ativa:
                 tinha_jusante = r.tem_jusante
-                if self._failover_rota(acts, r, v.name, motivo=" [suspeita]") and tinha_jusante:
+                if self._failover_rota(acts, r, v.name, now, motivo=" [suspeita]") and tinha_jusante:
                     self._enviar_controlo_rota(acts, wire.T_DEACTIVATE, v.name, r.stream)
 
     def _expirar_rotas(self, acts, now):
         if self.route_stale_after is None:
             return
         for r in self.rotas.values():
-            if r.local or r.seq is None:
+            if r.local:
                 continue
-            if now - r.last_updated > self.route_stale_after:
+            # Expira registos de servidores que deixaram de anunciar
+            expirados = [srv for srv, (_, ts) in r.seq_por_srv.items()
+                         if now - ts > self.route_stale_after]
+            if expirados:
+                exp_set = set(expirados)
+                for srv in expirados:
+                    del r.seq_por_srv[srv]
+                r.alternativas = {v: tup for v, tup in r.alternativas.items() if tup[2] not in exp_set}
+
+            if r.seq is None or now - r.last_updated <= self.route_stale_after:
+                continue
+
+            # Servidor principal expirou: se ja existir alternativa fresca de outro servidor, promove na hora
+            validas = {
+                v: tup for v, tup in r.alternativas.items()
+                if v in self.vizinhos and self.vizinhos[v].alive
+                and tup[0] != float("inf") and self._srv_fresco(r, tup[2], now)
+                # mesma arvore (mesmo servidor): so alternativas viaveis (DUAL), senao podiamos
+                # escolher um vizinho que recebe o fluxo atraves de nos (ciclo)
+                and (tup[2] != r.server or (tup[0] - self.custo_ligacao(v)) < r.custo)
+            }
+            if validas:
+                origem_antiga = r.origem
+                tinha_jusante = r.tem_jusante
+                melhor_v = min(validas, key=lambda v: validas[v][0])
+                c, s, srv = r.alternativas.pop(melhor_v)
+                r.origem, r.custo, r.seq, r.server = melhor_v, c, s, srv
+                r.last_updated = r.seq_por_srv[srv][1]
+                acts.append(Log(f"rota {r.stream} expirou; failover imediato para srv={srv} "
+                                f"via {melhor_v} ({c:.1f}ms)"))
+                if tinha_jusante and melhor_v != origem_antiga:
+                    self._enviar_controlo_rota(acts, wire.T_ACTIVATE, melhor_v, r.stream)
+                    if origem_antiga is not None:
+                        self._enviar_controlo_rota(acts, wire.T_DEACTIVATE, origem_antiga, r.stream)
+                self._propagar_advert(acts, r, exceto=melhor_v)
+            else:
                 r.seq = None
                 r.alternativas.clear()
-                r.origem, r.custo = None, float("inf")    # custo velho nao pode bloquear (histerese) o anuncio novo
+                r.origem, r.custo = None, float("inf")
                 acts.append(Log(f"rota {r.stream} expirou por falta de anuncios (pronta para re-sincronizar seq)"))
 
 

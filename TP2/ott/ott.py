@@ -1,30 +1,29 @@
 #!/usr/bin/env python3
-"""ott - overlay OTT (TP2 ESR). Marco 1, 2 & Video Streaming (T_DATA).
+"""ott - overlay OTT (TP2 ESR). Marco 1, 2, Multi-stream, Consola Interativa & ABR.
 
-  Bootstrapper (no B da rede de gestao):
-      python3 ott.py bootstrap --topology cenarios/cenario2.json [--port 9000] [--trace]
+  Bootstrapper (no B):
+      python3 ott.py bootstrap --topology cenarios/cenario3.json [--port 9000] [--trace]
 
-  Um no Servidor (com pacotes de teste automaticos 1/s):
-      python3 ott.py node --name S1 --boot 172.16.0.254:9000 --serve video1 [--trace]
+  Um no Servidor com 2 qualidades reais do FFmpeg (HD na 8888, SD na 8889):
+      python3 ott.py node --name S2 --boot 10.0.20.21:9000 \\
+          --ingest canal_hd:8888 --ingest canal_sd:8889
 
-  Um no Servidor (a receber video real do FFmpeg na porta UDP 8888):
-      python3 ott.py node --name S1 --boot 172.16.0.254:9000 --serve video1 --ingest-port 8888
+  Um no Cliente com ABR automatico HD <-> SD na porta 9999 do FFplay:
+      python3 ott.py node --name C2 --boot 10.0.20.21:9000 \\
+          --no-transit --abr canal_hd:canal_sd:9999
 
-  Um no Intermedio (ex. N1):
-      python3 ott.py node --name N1 --boot 172.16.0.254:9000 [--trace]
-
-  Um no Cliente (a entregar video real ao FFplay/VLC na porta UDP 9999):
-      python3 ott.py node --name C1 --boot 172.16.0.254:9000 --watch video1 --player-port 9999
+  Um no Cliente a ver 2 streams em players separados (portas UDP 9999 e 9998):
+      python3 ott.py node --name C4 --boot 10.0.20.21:9000 \\
+          --no-transit --player s1_v1:9999 --player s2_v1:9998
 
   Simulacao em tempo virtual (sem rede, sem CORE):
-      python3 ott.py sim --topology cenarios/cenario2.json --serve S1:video1 --watch C1:video1 --watch C2:video1
+      python3 ott.py sim --topology cenarios/cenario3.json --serve S1:video1 --watch C3:video1
 """
 import argparse
 import asyncio
 import ipaddress
 import json
 import os
-import socket
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -41,7 +40,7 @@ def parse_addr(s):
         if not 1 <= p <= 65535:
             raise ValueError
     except ValueError:
-        raise argparse.ArgumentTypeError(f"endereco invalido {s!r}: use IP:porta, ex. 172.16.0.254:9000")
+        raise argparse.ArgumentTypeError(f"endereco invalido {s!r}: use IP:porta, ex. 10.0.20.21:9000")
     return ip, p
 
 
@@ -61,46 +60,361 @@ def parse_node_stream(s):
     return node_name(no), node_name(stream)
 
 
-class _IngestProtocol(asyncio.DatagramProtocol):
-    """Recebe datagramas de video do FFmpeg local (ex. 127.0.0.1:8888) e injeta no Node."""
+def parse_stream_port(s):
+    """Formato STREAM:PORTA (ex. video1:8888) para --ingest e --player."""
+    stream, sep, port_s = s.partition(":")
+    if not sep:
+        raise argparse.ArgumentTypeError(f"formato invalido {s!r}: use STREAM:PORTA, ex. video1:8888")
+    stream = node_name(stream)
+    try:
+        p = int(port_s)
+        if not 1 <= p <= 65535:
+            raise ValueError
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"porta invalida em {s!r}: use um inteiro entre 1 e 65535")
+    return stream, p
 
-    def __init__(self, logic, stream_name, out_sock):
-        self.logic = logic
+
+def parse_abr_spec(s):
+    """Formato HD:SD:PORTA (ex. canal_hd:canal_sd:9999) para --abr."""
+    partes = s.split(":")
+    if len(partes) != 3:
+        raise argparse.ArgumentTypeError(
+            f"formato invalido {s!r}: use HD:SD:PORTA, ex. canal_hd:canal_sd:9999"
+        )
+    hd, sd = node_name(partes[0]), node_name(partes[1])
+    if hd == sd:
+        raise argparse.ArgumentTypeError("as streams HD e SD do --abr tem de ter nomes diferentes")
+    try:
+        p = int(partes[2])
+        if not 1 <= p <= 65535:
+            raise ValueError
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"porta invalida em {s!r}: use um inteiro entre 1 e 65535")
+    return hd, sd, p
+
+
+class _IngestProtocol(asyncio.DatagramProtocol):
+    """Recebe datagramas de video do FFmpeg local e injeta no Node atraves do Runtime (porta 5000)."""
+
+    def __init__(self, rt, stream_name):
+        self.rt = rt
         self.stream_name = stream_name
-        self.out_sock = out_sock
 
     def datagram_received(self, data, addr):
         acts = []
-        self.logic.enviar_dados(acts, self.stream_name, payload=data)
-        for a in acts:
-            if isinstance(a, core.Send):
-                try:
-                    self.out_sock.sendto(a.data, a.dst)
-                except OSError:
-                    pass
+        self.rt.logic.enviar_dados(acts, self.stream_name, payload=data)
+        if acts:
+            self.rt.run(acts)
 
 
-async def _run_node(a, logic):
-    ingest_transport = None
-    out_sock = None
-    if a.ingest_port and a.serve:
-        loop = asyncio.get_running_loop()
-        out_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        stream_alvo = a.serve[0]
-        ingest_transport, _ = await loop.create_datagram_endpoint(
-            lambda: _IngestProtocol(logic, stream_alvo, out_sock),
-            local_addr=("127.0.0.1", a.ingest_port),
-        )
-        print(f"[{a.name}] Ingestao FFmpeg ativa em 127.0.0.1:{a.ingest_port} -> stream '{stream_alvo}'",
-              flush=True)
+# ------------------------------------------------------------------ consola interativa (stdin)
+def _valida_stream_cmd(nome):
     try:
-        await runtime.serve(logic, a.name, a.bind, a.port, a.trace,
-                            None if a.sem_estado else a.port + estado.DELTA_PORTA_ESTADO)
+        wire.enc_name_msg(wire.T_REGISTER, 0, nome)
+        return True
+    except wire.WireError:
+        return False
+
+
+def _print_vizinhos(rt):
+    viz = rt.logic.vizinhos
+    if not viz:
+        rt.say("vizinhos: (nenhum)")
+        return
+    rt.say("--- VIZINHOS ---")
+    for nome in sorted(viz):
+        v = viz[nome]
+        est = "VIVO" if v.alive else "MORTO"
+        srtt = f"{v.srtt * 1000:.1f}ms" if v.srtt is not None else "-"
+        min_r = f"{v.min_rtt * 1000:.1f}ms" if getattr(v, "min_rtt", None) is not None else "-"
+        loss = f"{getattr(v, 'loss', 0.0) * 100:.0f}%"
+        custo = f"{rt.logic.custo_ligacao(nome):.1f}ms" if v.alive else "-"
+        rt.say(f"  {nome:<6} {v.addr[0]:<15} {est:<5} srtt={srtt:<7} min={min_r:<7} loss={loss:<4} custo={custo}")
+
+
+def _print_rotas(rt):
+    rotas = rt.logic.rotas
+    if not rotas:
+        rt.say("rotas: (nenhuma)")
+        return
+    rt.say("--- TABELA DE ROTAS ---")
+    for nome in sorted(rotas):
+        r = rotas[nome]
+        est = "ATIVA" if r.ativa else ("INATIVA" if r.tem_montante else "SEM_ORIGEM")
+        orig = "LOCAL" if r.local else str(r.origem)
+        dsts = list(sorted(r.destinos))
+        if r.consumo_local:
+            dsts.append("LOCAL")
+        dst_str = ",".join(dsts) or "-"
+        custo = f"{r.custo:.1f}" if r.custo != float("inf") else "inf"
+        frames = f"tx={r.frames_enviadas}" if r.local else f"rx={r.frames_recebidas}"
+        alts = ", ".join(
+            f"{v}({tup[0]:.1f})" for v, tup in sorted(r.alternativas.items())
+        ) or "-"
+        rt.say(f"  {r.stream:<10} srv={str(r.server):<4} orig={orig:<6} custo={custo:<6} "
+               f"est={est:<10} dst=[{dst_str}] {frames} alt=[{alts}]")
+
+
+def _print_abr(rt):
+    regras = getattr(rt.logic, "abr_regras", ())
+    if not regras:
+        return
+    rt.say("--- ABR (ADAPTIVE BITRATE) ---")
+    for r in regras:
+        qual = "HD" if r.atual == r.hd else "SD"
+        p_addr = rt.logic.player_addrs.get(r.atual, rt.logic.player_addr)
+        p_txt = f" player={p_addr[1]}" if p_addr else ""
+        rt.say(f"  {r.hd} <-> {r.sd} | atual={r.atual} ({qual}) "
+               f"perda_jan={r.ultima_perda * 100:.1f}% espera_up={r.upgrade_wait:.0f}s{p_txt}")
+
+def _format_status(rt):
+    logic = rt.logic
+    desej = ",".join(sorted(logic.desejadas)) or "-"
+    modo = "keepalive-dados" if logic.keepalive_dados else "baseline"
+    nt = " no-transit=ON" if getattr(logic, "no_transit", False) else ""
+    linhas = [
+        f"[{rt.name}] t={rt.now():.1f}s | estado={logic.state} metrica={logic.metric} "
+        f"modo={modo}{nt} trace={'ON' if rt.trace else 'OFF'} desejadas=[{desej}]",
+        "",
+        "--- VIZINHOS ---",
+    ]
+    for nome in sorted(logic.vizinhos):
+        v = logic.vizinhos[nome]
+        est = "VIVO" if v.alive else "MORTO"
+        srtt = f"{v.srtt * 1000:.1f}ms" if v.srtt is not None else "-"
+        min_r = f"{v.min_rtt * 1000:.1f}ms" if getattr(v, "min_rtt", None) is not None else "-"
+        loss = f"{getattr(v, 'loss', 0.0) * 100:.0f}%"
+        custo = f"{logic.custo_ligacao(nome):.1f}ms" if v.alive else "-"
+        linhas.append(f"  {nome:<6} {v.addr[0]:<15} {est:<5} srtt={srtt:<7} min={min_r:<7} loss={loss:<4} custo={custo}")
+    linhas += ["", "--- TABELA DE ROTAS ---"]
+    for nome in sorted(logic.rotas):
+        r = logic.rotas[nome]
+        est = "ATIVA" if r.ativa else ("INATIVA" if r.tem_montante else "SEM_ORIGEM")
+        orig = "LOCAL" if r.local else str(r.origem)
+        dsts = list(sorted(r.destinos)) + (["LOCAL"] if r.consumo_local else [])
+        custo = f"{r.custo:.1f}" if r.custo != float("inf") else "inf"
+        frames = f"tx={r.frames_enviadas}" if r.local else f"rx={r.frames_recebidas}"
+        alts = ", ".join(f"{v}({tup[0]:.1f})" for v, tup in sorted(r.alternativas.items())) or "-"
+        linhas.append(
+            f"  {r.stream:<10} srv={str(r.server):<4} orig={orig:<6} custo={custo:<6} "
+            f"est={est:<10} dst=[{','.join(dsts) or '-'}] {frames} alt=[{alts}]"
+        )
+    regras = getattr(logic, "abr_regras", ())
+    if regras:
+        linhas += ["", "--- ABR (ADAPTIVE BITRATE) ---"]
+        for r in regras:
+            qual = "HD" if r.atual == r.hd else "SD"
+            p_addr = logic.player_addrs.get(r.atual, logic.player_addr)
+            p_txt = f" player={p_addr[1]}" if p_addr else ""
+            linhas.append(
+                f"  {r.hd} <-> {r.sd} | atual={r.atual} ({qual}) "
+                f"perda_jan={r.ultima_perda * 100:.1f}% espera_up={r.upgrade_wait:.0f}s{p_txt}"
+            )
+    return "\n".join(linhas)
+
+def _handle_node_cmd(rt, line):
+    parts = line.split()
+    if not parts:
+        return
+    cmd, args = parts[0].lower(), parts[1:]
+    logic = rt.logic
+
+    if cmd in ("help", "h", "?"):
+        rt.say("comandos disponiveis:")
+        rt.say("  status (s)                - resumo do no, vizinhos, rotas e ABR")
+        rt.say("  rotas (r)                 - tabela de rotas detalhada")
+        rt.say("  vizinhos (v)              - lista de vizinhos com srtt, min_rtt, loss e custo")
+        rt.say("  watch <stream> [porta]    - subscrever stream (porta UDP local opcional)")
+        rt.say("  leave <stream>            - cancelar subscricao de uma stream")
+        rt.say("  switch <stream>           - trocar de canal mantendo a porta do player atual")
+        rt.say("  abr <hd> <sd> [porta]     - ativar ABR automatico HD <-> SD")
+        rt.say("  abr off                   - desativar regras ABR")
+        rt.say("  trace (t)                 - ligar/desligar trace de pacotes em direto")
+        rt.say("  quit (q)                  - encerrar o no")
+        return
+
+    if cmd in ("vizinhos", "v"):
+        _print_vizinhos(rt)
+        return
+
+    if cmd in ("rotas", "r"):
+        _print_rotas(rt)
+        return
+
+    if cmd in ("status", "s"):
+        desej = ",".join(sorted(logic.desejadas)) or "-"
+        modo = "keepalive-dados" if logic.keepalive_dados else "baseline"
+        nt = " no-transit=ON" if getattr(logic, "no_transit", False) else ""   # <--- NOVO
+        rt.say(f"estado={logic.state} metrica={logic.metric} modo={modo}{nt} " # <--- NOVO
+               f"trace={'ON' if rt.trace else 'OFF'} desejadas=[{desej}]")
+        _print_vizinhos(rt)
+        _print_rotas(rt)
+        _print_abr(rt)
+        return
+
+    if cmd in ("trace", "t"):
+        rt.trace = not rt.trace
+        rt.say(f"trace {'LIGADO' if rt.trace else 'DESLIGADO'}")
+        return
+
+    if cmd == "abr":
+        if not args:
+            if logic.abr_regras:
+                _print_abr(rt)
+            else:
+                rt.say("ABR inativo (uso: abr <hd> <sd> [porta]  ou  abr off)")
+            return
+        if args[0].lower() == "off":
+            n = logic.remover_abr()
+            rt.say(f"ABR desativado ({n} regra(s) removida(s))")
+            return
+        if len(args) < 2 or not _valida_stream_cmd(args[0]) or not _valida_stream_cmd(args[1]) or args[0] == args[1]:
+            rt.say("uso: abr <stream_hd> <stream_sd> [porta_player]")
+            return
+        hd, sd = args[0], args[1]
+        p_addr = None
+        if len(args) >= 3:
+            try:
+                porta = int(args[2])
+                if not 1 <= porta <= 65535:
+                    raise ValueError
+                p_addr = ("127.0.0.1", porta)
+            except ValueError:
+                rt.say(f"porta invalida: {args[2]!r}")
+                return
+        acts = []
+        logic.configurar_abr(acts, hd, sd, player_addr=p_addr)
+        rt.run(acts)
+        return
+
+    if cmd in ("watch", "w"):
+        if not args or not _valida_stream_cmd(args[0]):
+            rt.say("uso: watch <stream> [porta_player]")
+            return
+        stream = args[0]
+        if len(args) >= 2:
+            try:
+                porta = int(args[1])
+                if not 1 <= porta <= 65535:
+                    raise ValueError
+            except ValueError:
+                rt.say(f"porta invalida: {args[1]!r}")
+                return
+            logic.player_addrs[stream] = ("127.0.0.1", porta)
+        acts = []
+        logic.pedir_stream(acts, stream)
+        rt.run(acts)
+        if stream not in logic.rotas:
+            rt.say(f"stream '{stream}' marcada como desejada (aguarda ADVERT)")
+        elif not acts:
+            rt.say(f"stream '{stream}' ja esta em consumo local")
+        return
+
+    if cmd in ("leave", "l"):
+        if not args:
+            rt.say("uso: leave <stream>")
+            return
+        stream = args[0]
+        if logic.remover_abr(stream):
+            rt.say(f"regra ABR associada a '{stream}' desativada")
+        acts = []
+        estava = stream in logic.desejadas or (
+            stream in logic.rotas and logic.rotas[stream].consumo_local
+        )
+        logic.deixar_stream(acts, stream)
+        rt.run(acts)
+        if not estava:
+            rt.say(f"nao estavas a ver '{stream}'")
+        elif not acts:
+            rt.say(f"subscricao de '{stream}' removida")
+        return
+
+    if cmd in ("switch", "sw"):
+        if not args or not _valida_stream_cmd(args[0]):
+            rt.say("uso: switch <nova_stream>")
+            return
+        nova = args[0]
+        if logic.remover_abr():
+            rt.say("ABR desativado devido a troca manual de canal")
+        antigas = sorted(
+            {s for s in logic.desejadas if s != nova}
+            | {s for s, r in logic.rotas.items() if r.consumo_local and s != nova}
+        )
+        # Reutiliza a porta do player do canal anterior se o novo canal nao tiver porta propria
+        if nova not in logic.player_addrs:
+            p_addr = None
+            for s in antigas:
+                if s in logic.player_addrs:
+                    p_addr = logic.player_addrs[s]
+                    break
+            if p_addr is None:
+                p_addr = logic.player_addr
+            if p_addr is not None:
+                logic.player_addrs[nova] = p_addr
+
+        acts = []
+        for s in antigas:
+            logic.deixar_stream(acts, s)
+        logic.pedir_stream(acts, nova)
+        rt.run(acts)
+        p_info = logic.player_addrs.get(nova, logic.player_addr)
+        p_txt = f" -> player {p_info[0]}:{p_info[1]}" if p_info else ""
+        rt.say(f"troca de canal: [{','.join(antigas) or '-'}] -> {nova}{p_txt}")
+        return
+
+    if cmd in ("quit", "exit", "q"):
+        rt.say("a encerrar no...")
+        if rt.stop_event is not None:
+            rt.stop_event.set()
+        return
+
+    rt.say(f"comando desconhecido: {cmd!r} (escreve 'help' para ver a lista)")
+
+
+async def _run_node(a, logic, ingest_map):
+    ingest_transports = []
+    status_task = None
+    status_path = f"/tmp/ott_status_{a.name}.txt"
+
+    async def _status_loop(rt):
+        tmp = f"{status_path}.tmp"
+        while True:
+            try:
+                with open(tmp, "w", encoding="utf-8") as f:
+                    f.write(_format_status(rt) + "\n")
+                os.replace(tmp, status_path)
+            except OSError:
+                pass
+            await asyncio.sleep(1.0)
+
+    async def _setup_ingest(rt):
+        nonlocal status_task
+        loop = asyncio.get_running_loop()
+        for stream_name, port in ingest_map.items():
+            tr, _ = await loop.create_datagram_endpoint(
+                lambda s=stream_name: _IngestProtocol(rt, s),
+                local_addr=("127.0.0.1", port),
+            )
+            ingest_transports.append(tr)
+            print(f"[{a.name}] Ingestao FFmpeg ativa em 127.0.0.1:{port} -> stream '{stream_name}'",
+                  flush=True)
+        status_task = asyncio.create_task(_status_loop(rt))
+        if sys.stdin is not None and sys.stdin.isatty():
+            print(f"[{a.name}] Consola interativa ativa (escreve 'help' + Enter)", flush=True)
+
+    try:
+        await runtime.serve(
+            logic, a.name, a.bind, a.port, a.trace,
+            on_ready=_setup_ingest,
+            on_line=_handle_node_cmd,
+            status_port=None if a.sem_estado else a.port + estado.DELTA_PORTA_ESTADO,
+        )
     finally:
-        if ingest_transport is not None:
-            ingest_transport.close()
-        if out_sock is not None:
-            out_sock.close()
+        if status_task is not None:
+            status_task.cancel()
+        for tr in ingest_transports:
+            tr.close()
 
 
 def cmd_bootstrap(a):
@@ -111,21 +425,74 @@ def cmd_bootstrap(a):
 
 
 def cmd_node(a):
+    # Constroi mapa de ingestao {stream: porta} e garante que cada stream e servida
+    streams = list(dict.fromkeys(a.serve))
+    ingest_map = {}
+    used_ingest_ports = {}
+    for stream, port in a.ingest:
+        if port in used_ingest_ports and used_ingest_ports[port] != stream:
+            raise SystemExit(
+                f"erro: porta de ingestao {port} atribuida a duas streams "
+                f"({used_ingest_ports[port]} e {stream})"
+            )
+        ingest_map[stream] = port
+        used_ingest_ports[port] = stream
+        if stream not in streams:
+            streams.append(stream)
+
+    # Compatibilidade com --ingest-port (associa a primeira stream de --serve)
+    if a.ingest_port:
+        if not streams:
+            raise SystemExit("erro: --ingest-port requer --serve <stream> (ou use --ingest STREAM:PORTA)")
+        alvo = streams[0]
+        if a.ingest_port in used_ingest_ports and used_ingest_ports[a.ingest_port] != alvo:
+            raise SystemExit(f"erro: porta de ingestao {a.ingest_port} ja usada por {used_ingest_ports[a.ingest_port]}")
+        ingest_map.setdefault(alvo, a.ingest_port)
+
+    # Constroi mapa de players {stream: ("127.0.0.1", porta)} e pares ABR
+    watch = list(dict.fromkeys(a.watch))
+    player_addrs = {}
+    for stream, port in a.player:
+        player_addrs[stream] = ("127.0.0.1", port)
+        if stream not in watch:
+            watch.append(stream)
+
+    abr_pairs = []
+    for hd, sd, port in a.abr:
+        player_addrs[hd] = ("127.0.0.1", port)
+        player_addrs[sd] = ("127.0.0.1", port)
+        abr_pairs.append((hd, sd))
+        if hd not in watch:
+            watch.append(hd)
+        if sd in watch:
+            watch.remove(sd)
+
     player_addr = ("127.0.0.1", a.player_port) if a.player_port else None
-    # Se --ingest-port for usado no servidor, desativa os pacotes DATA falsos automaticos (data_interval=0)
-    data_interval = 0.0 if a.ingest_port else a.data_interval
+
     logic = core.Node(
         a.name,
         a.boot,
-        streams=a.serve,
-        watch=a.watch,
-        data_interval=data_interval,
+        streams=streams,
+        watch=watch,
+        data_interval=a.data_interval,
         player_addr=player_addr,
+        player_addrs=player_addrs,
+        ingested_streams=ingest_map.keys(),
+        abr_pairs=abr_pairs,
         keepalive_dados=a.keepalive,
+        no_transit=a.no_transit,                                               # <--- NOVO
     )
-    if a.player_port and a.watch:
-        print(f"[{a.name}] Saida de video ativa para player local em 127.0.0.1:{a.player_port}", flush=True)
-    asyncio.run(_run_node(a, logic))
+    if a.no_transit:                                                           # <--- NOVO
+        print(f"[{a.name}] Modo no-transit ativo (nao reencaminha ADVERT de terceiros)", flush=True)
+    for hd, sd, port in a.abr:
+        print(f"[{a.name}] ABR ativo: '{hd}' <-> '{sd}' no player local 127.0.0.1:{port}", flush=True)
+    for stream, (ip, port) in player_addrs.items():
+        if not any(stream in (hd, sd) for hd, sd, _ in a.abr):
+            print(f"[{a.name}] Saida de video '{stream}' ativa para player local em {ip}:{port}", flush=True)
+    if player_addr and any(s not in player_addrs for s in watch):
+        print(f"[{a.name}] Saida de video por omissao ativa em {player_addr[0]}:{player_addr[1]}", flush=True)
+
+    asyncio.run(_run_node(a, logic, ingest_map))
 
 
 def _consulta_nos(a):
@@ -209,15 +576,23 @@ def main():
                    help="nome de stream local que este servidor disponibiliza (pode repetir-se)")
     n.add_argument("--watch", action="append", default=[], type=node_name,
                    help="nome de stream que este cliente quer consumir (pode repetir-se)")
+    n.add_argument("--ingest", action="append", default=[], type=parse_stream_port,
+                   help="STREAM:PORTA para ingestao FFmpeg local (pode repetir-se, ex. canal_hd:8888)")
+    n.add_argument("--player", action="append", default=[], type=parse_stream_port,
+                   help="STREAM:PORTA para entregar video ao player local (pode repetir-se, ex. canal_hd:9999)")
+    n.add_argument("--abr", action="append", default=[], type=parse_abr_spec,
+                   help="extra ABR: HD:SD:PORTA (ex. canal_hd:canal_sd:9999)")
     n.add_argument("--ingest-port", type=int, default=0,
-                   help="porta UDP local onde o Servidor recebe video do FFmpeg (ex. 8888)")
+                   help="(compatibilidade) porta UDP local para a primeira stream de --serve")
     n.add_argument("--player-port", type=int, default=0,
-                   help="porta UDP local para onde o Cliente envia o video recebido (ex. 9999)")
+                   help="(compatibilidade) porta UDP local por omissao para o player")
     n.add_argument("--trace", action="store_true")
     n.add_argument("--sem-estado", action="store_true",
-                   help="nao abre o servidor de estado (porta overlay+100); Enter/SIGUSR1 mostram a tabela de rotas")
+                   help="nao abre o servidor de estado (porta overlay+100); SIGUSR1 mostra a tabela de rotas")
     n.add_argument("--keepalive", action="store_true",
                    help="extra: os dados fazem de keepalive nas arestas ativas (menos HELLO, falha detetada mais depressa)")
+    n.add_argument("--no-transit", action="store_true",                        # <--- NOVO
+                   help="modo cliente/folha: nao reencaminha ADVERT nem trafego para outros vizinhos")
     n.add_argument("--data-interval", type=float, default=1.0,
                    help="servidor: intervalo entre pacotes DATA de teste (s)")
     n.set_defaults(fn=cmd_node)
