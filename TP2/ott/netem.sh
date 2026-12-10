@@ -3,7 +3,8 @@
 #
 #   ./netem.sh O7 500          atrasa 500 ms o que ESTE no envia ao O7   (nome ou IP do vizinho)
 #   ./netem.sh O7 500 50       idem, com jitter de 50 ms
-#   ./netem.sh O7 limpar       remove o atraso
+#   ./netem.sh O7 perda 20     descarta 20% dos pacotes que ESTE no envia ao O7 (sem atraso)
+#   ./netem.sh O7 limpar       remove o atraso / a perda
 #   ./netem.sh ver             mostra as regras ativas
 #
 # O atraso e so num sentido (o que sai deste no). Para atrasar a ligacao O2-O7 nos dois sentidos,
@@ -21,7 +22,7 @@ ip_de() {
     esac
 }
 run() { if [ -n "$DRY" ]; then echo "$@"; else "$@"; fi; }
-uso() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+uso() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
 
 if [ "$1" = ver ]; then
     for i in $(ls /sys/class/net | grep -v '^lo$'); do echo "== $i"; tc qdisc show dev "$i"; done
@@ -41,6 +42,13 @@ fi
 
 run tc qdisc del dev "$IF" root 2>/dev/null
 run tc qdisc add dev "$IF" root handle 1: prio bands 3 priomap 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+if [ "$ACAO" = perda ]; then
+    [ -n "$JIT" ] || uso
+    run tc qdisc add dev "$IF" parent 1:3 handle 30: netem loss "${JIT}%"
+    run tc filter add dev "$IF" protocol ip parent 1: prio 3 u32 match ip dst "$DEST/32" flowid 1:3
+    echo "$IF: ${JIT}% de perda no trafego para $1 ($DEST)"
+    exit 0
+fi
 if [ -n "$JIT" ]; then
     run tc qdisc add dev "$IF" parent 1:3 handle 30: netem delay "${ACAO}ms" "${JIT}ms"
 else
