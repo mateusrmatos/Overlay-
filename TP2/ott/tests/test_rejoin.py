@@ -57,6 +57,23 @@ class TestMorteCatastrofica(unittest.TestCase):
         self.assertEqual(rejoins(corre()), [])                      # rede saudavel
         self.assertEqual(rejoins(corre(kill="O2")), [])             # ninguem fica sem vizinhos vivos com interesse
 
+    def test_bootstrapper_em_baixo_volta_a_pedir_quando_regressa(self):
+        """Mata-se o B e depois o O7: o C2 pede, ninguem responde. Quando o B volta, o C2 recupera."""
+        t = topo()
+        t.nodes["S1"]["streams"] = ["video1"]
+        t.nodes["C2"]["watch"] = ["video1"]
+        t.nodes["C2"]["no_transit"] = True
+        s = Sim(t, node_opts={"data_interval": 0.1, "keepalive_dados": True})
+        s.start_all(spread=0.1)
+        s.kill(BOOT, 30.0)
+        s.kill("O7", 40.0)
+        s.restart(BOOT, 70.0)
+        s.run(110.0)
+        dados = [x[0] for x in s.logs if x[1] == "C2" and x[2].startswith("DATA [")]
+        self.assertFalse(any(41 < x < 70 for x in dados))          # sem B nao ha como recuperar
+        self.assertTrue(any(x > 100 for x in dados))               # com o B de volta, recupera
+        self.assertLessEqual(len([p for p in rejoins(s) if p[1] == "C2"]), 12)   # nao inunda o B
+
     def test_depois_do_arranque_so_REJOIN_vai_ao_bootstrapper(self):
         s = corre(kill="O7")
         tipos = {p[3] for p in s.trace if p[2] == BOOT and p[0] > 20.0 and p[5] == "enviado"}

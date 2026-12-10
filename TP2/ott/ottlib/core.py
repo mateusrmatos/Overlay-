@@ -775,6 +775,7 @@ class Node:
         self._refrescar_ativacoes(acts, now)
         self._expirar_destinos(acts, now)
         self._expirar_rotas(acts, now)
+        self._verifica_catastrofe(acts, now)        # isolado e o bootstrapper nao respondeu: volta a pedir
         if self.abr_regras:
             self._abr_avaliar(acts, now)
 
