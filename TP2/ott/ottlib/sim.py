@@ -124,15 +124,39 @@ class Sim:
             return self.mgmt
         l = self.topo.link_between(de, para)
         if l is None:
-            return None
+            return self._underlay(de, para)
         return {"delay": l.get("delay_ms", 10) / 1000.0, "loss": l.get("loss", 0.0)}
+
+    def _underlay(self, de, para):
+        """Nos nao adjacentes no overlay (so acontece depois de uma morte catastrofica, quando o bootstrapper
+        sugere vizinhos novos): o IP continua a encaminhar, como no CORE, mesmo com o processo de um no
+        intermedio morto. Atraso = caminho mais curto pelas ligacoes; perda = a do caminho."""
+        import heapq
+        adj = {}
+        for l in self.topo.links:
+            d, p = l.get("delay_ms", 10) / 1000.0, l.get("loss", 0.0)
+            adj.setdefault(l["a"], []).append((l["b"], d, p))
+            adj.setdefault(l["b"], []).append((l["a"], d, p))
+        best, heap = {de: (0.0, 1.0)}, [(0.0, de, 1.0)]
+        while heap:
+            d, n, ok = heapq.heappop(heap)
+            if n == para:
+                return {"delay": d, "loss": 1.0 - ok}
+            if d > best.get(n, (float("inf"),))[0]:
+                continue
+            for m, dd, pp in adj.get(n, ()):
+                nd = d + dd
+                if nd < best.get(m, (float("inf"),))[0]:
+                    best[m] = (nd, ok * (1.0 - pp))
+                    heapq.heappush(heap, (nd, m, ok * (1.0 - pp)))
+        return None
 
     def _src_addr(self, de, para):
         if de == BOOT:
             return self.topo.boot_addr
         if para == BOOT:
             return (self.topo.nodes[de]["mgmt"], self.topo.port)
-        return (self.topo.addr_towards(de, para), self.topo.port)
+        return (self.topo.addr_towards(de, para) or self.topo.nodes[de]["mgmt"], self.topo.port)
 
     def _send(self, de, dst, data):
         para = self.topo.owner.get(dst[0])

@@ -21,6 +21,8 @@ Log = namedtuple("Log", "text")
 REGISTER_RTO0, REGISTER_RTO_MAX, REGISTER_TRIES = 0.5, 4.0, 10
 HELLO_RTO0, HELLO_RTO_MAX, HELLO_TRIES = 0.2, 4.0, 5
 CTRL_RTO0, CTRL_RTO_MAX, CTRL_TRIES = 0.3, 1.5, 4     # retransmissao de ACTIVATE/DEACTIVATE
+REJOIN_RTO0, REJOIN_RTO_MAX, REJOIN_TRIES = 0.5, 4.0, 6   # pedido ao bootstrapper numa morte catastrofica
+REJOIN_COOLDOWN = 20.0         # s: depois de pedir, so volta a pedir passado este tempo
 
 HELLO_INTERVAL, HELLO_DEAD_AFTER = 1.0, 3.0
 RTT_ALPHA = 0.125
@@ -191,7 +193,7 @@ class Node:
                  metric="srtt", hysteresis=ROUTE_HYSTERESIS,
                  keepalive_dados=False, tick_interval=None, active_hello_interval=10.0,
                  refresh_interval=3.0, silence_factor=4.0, silence_min=0.5, silence_confirm=0.3,
-                 no_transit=False):                                       # <--- NOVO
+                 no_transit=False, rejoin=True):                          # <--- NOVO
         self.name = name
         self.boot_addr = tuple(boot_addr)
         self.hello_interval, self.dead_after = hello_interval, dead_after
@@ -214,6 +216,8 @@ class Node:
         self.metric = metric
         self.hysteresis = hysteresis
         self.no_transit = bool(no_transit)                                # <--- NOVO
+        self.rejoin = bool(rejoin)      # extra: morte catastrofica -> pede vizinhos novos ao bootstrapper
+        self._rejoin_ultimo = None
         self.state = INIT
         self.vizinhos = {}        # nome -> Vizinho
         self.rotas = {}           # stream -> Rota (Tabela de Rotas)
@@ -268,8 +272,10 @@ class Node:
         return self.player_addrs.get(stream, self.player_addr)
 
     def _send(self, acts, dst, data):
-        """Unico ponto por onde sai um datagrama. Depois de JOINED/ORPHAN, o bootstrapper nao e contactado."""
-        if tuple(dst) == self.boot_addr and self.state in (JOINED, ORPHAN):
+        """Unico ponto por onde sai um datagrama. Depois de JOINED/ORPHAN, o bootstrapper so e contactado
+        numa morte catastrofica (T_REJOIN); qualquer outra mensagem para la e um erro."""
+        if (tuple(dst) == self.boot_addr and self.state in (JOINED, ORPHAN)
+                and not (len(data) > 1 and data[1] == wire.T_REJOIN)):
             raise AssertionError(f"{self.name}: tentativa de contactar o bootstrapper depois do arranque")
         acts.append(Send(tuple(dst), data))
 
@@ -338,6 +344,8 @@ class Node:
             if p.kind == "REGISTER":
                 self.state = ORPHAN
                 acts.append(Log(f"REGISTER sem resposta apos {p.tries} tentativas: desisto"))
+            elif p.kind == "REJOIN":
+                acts.append(Log(f"REJOIN sem resposta do bootstrapper apos {p.tries} tentativas"))
             elif p.kind == "HELLO":
                 acts.append(Log(f"{p.kind} para {p.peer} sem ACK apos {p.tries} tentativas "
                                 f"(o vizinho pode ainda nao ter arrancado; continuo a sondar "
@@ -354,7 +362,13 @@ class Node:
 
     # ------------------------------------------------------------ handlers Marco 1
     def _on_neighbours(self, acts, now, src, mid, payload):
-        if self._settle(acts, mid) is None or self.state != REGISTERING:
+        p = self._settle(acts, mid)
+        if p is None:
+            return
+        if p.kind == "REJOIN":
+            self._on_rejoin_reply(acts, now, wire.dec_neighbours(payload))
+            return
+        if self.state != REGISTERING:
             return
         entries = wire.dec_neighbours(payload)
         self.state = JOINED
@@ -882,6 +896,41 @@ class Node:
                         if p.kind in ("ACTIVATE", "DEACTIVATE") and p.peer[0] == v.name]:
             self._settle(acts, old_mid)
         self._remover_vizinho_das_rotas(acts, v.name, now)
+        self._verifica_catastrofe(acts, now)
+
+    # ------------------------------------------------------------ extra: morte catastrofica
+    def _verifica_catastrofe(self, acts, now):
+        """Morte catastrofica: este no ainda precisa de streams (tem interessados a jusante) mas ficou
+        SEM NENHUM vizinho vivo, logo sem caminho possivel. E o unico momento, para alem do arranque, em
+        que o bootstrapper volta a ser usado: pede-lhe vizinhos novos (uma vez; sem estado la)."""
+        if not self.rejoin or self.state != JOINED or any(v.alive for v in self.vizinhos.values()):
+            return
+        if not any((not r.local) and r.tem_jusante and r.origem is None for r in self.rotas.values()):
+            return
+        if any(p.kind == "REJOIN" for p in self.pending.values()):
+            return
+        if self._rejoin_ultimo is not None and now - self._rejoin_ultimo < REJOIN_COOLDOWN:
+            return
+        self._rejoin_ultimo = now
+        mortos = sorted(self.vizinhos)
+        mid = self._new_id()
+        acts.append(Log(f"MORTE CATASTROFICA: sem nenhum vizinho vivo ({', '.join(mortos)}) e ainda preciso de "
+                        f"streams; peco vizinhos novos ao bootstrapper"))
+        self._send_reliable(acts, self.boot_addr, mid, wire.enc_rejoin(mid, self.name, mortos),
+                            REJOIN_RTO0, REJOIN_RTO_MAX, REJOIN_TRIES, "REJOIN")
+
+    def _on_rejoin_reply(self, acts, now, entries):
+        novos = [(n, ip, port) for n, ip, port in entries if n not in self.vizinhos or not self.vizinhos[n].alive]
+        acts.append(Log("bootstrapper sugeriu: " + (", ".join(f"{n}@{ip}" for n, ip, _ in entries) or "(nada)")))
+        for nome, ip, porta in novos:
+            if nome in self.vizinhos:
+                self.vizinhos[nome].addr = (ip, porta)
+            else:
+                self.vizinhos[nome] = Vizinho(nome, (ip, porta))
+            hid = self._new_id()
+            data = wire.enc_name_msg(wire.T_HELLO, hid, self.name)
+            self._send_reliable(acts, (ip, porta), hid, data,
+                                HELLO_RTO0, HELLO_RTO_MAX, HELLO_TRIES, "HELLO", peer=nome)
 
     # ------------------------------------------------------------ tabela de rotas
     def custo_ligacao(self, nome_vizinho):
@@ -1272,6 +1321,22 @@ class Bootstrapper:
     def start(self, now):
         return [Log(f"bootstrapper pronto; conhece {len(self.tabela)} no(s)")]
 
+    def _sugere(self, nome, mortos):
+        """Morte catastrofica de `nome`: sugere os vizinhos dos vizinhos mortos (so a tabela estatica;
+        nada fica guardado). Exclui o proprio, os mortos, os que ja eram seus vizinhos e as folhas
+        (nos com um so vizinho, tipicamente clientes, que nao servem de transito)."""
+        proprios = {n for n, _, _ in self.tabela.get(nome, [])}
+        out, vistos = [], set()
+        for m in mortos:
+            for n, ip, porta in self.tabela.get(m, []):
+                if n == nome or n in mortos or n in proprios or n in vistos:
+                    continue
+                if len(self.tabela.get(n, [])) < 2:
+                    continue
+                vistos.add(n)
+                out.append((n, ip, porta))
+        return out
+
     def on_timer(self, now, key):
         return []
 
@@ -1279,6 +1344,13 @@ class Bootstrapper:
         acts = []
         try:
             tipo, mid, payload = wire.decode(data)
+            if tipo == wire.T_REJOIN:
+                nome, mortos = wire.dec_rejoin(payload)
+                lista = self._sugere(nome, mortos)
+                acts.append(Log(f"REJOIN de {nome} ({src[0]}); mortos: {', '.join(mortos) or '-'}; "
+                                f"sugiro: {', '.join(n for n, _, _ in lista) or '(nada)'}"))
+                acts.append(Send(tuple(src), wire.enc_neighbours(mid, lista)))
+                return acts
             if tipo != wire.T_REGISTER:
                 acts.append(Log(f"ignorei {wire.nome_do_tipo(tipo)} de {src[0]}"))
                 return acts

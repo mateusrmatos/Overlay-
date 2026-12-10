@@ -36,11 +36,13 @@ T_DEACTIVATE = 9   # cancelamento de fluxo (downstream -> upstream)
 T_PROBE = 10
 T_ECHO = 11
 T_DATA = 12        # pacote de dados/video (upstream -> downstream pelas rotas ativas)
+T_REJOIN = 13      # no isolado -> bootstrapper: "morreram os meus vizinhos X, Y: dá-me outros" (morte catastrofica)
 
 NOMES = {
     T_REGISTER: "REGISTER", T_NEIGHBOURS: "NEIGHBOURS", T_HELLO: "HELLO", T_ACK: "ACK",
     T_ADVERT: "ADVERT", T_QUERY: "QUERY", T_REPLY: "REPLY", T_ACTIVATE: "ACTIVATE",
     T_DEACTIVATE: "DEACTIVATE", T_PROBE: "PROBE", T_ECHO: "ECHO", T_DATA: "DATA",
+    T_REJOIN: "REJOIN",
 }
 
 HDR = struct.Struct("!BBH")
@@ -107,6 +109,30 @@ def dec_name_msg(payload):
     if end != len(payload):
         raise WireError("bytes a mais")
     return name
+
+
+# ---------------------------------------------------------------- REJOIN
+def enc_rejoin(msg_id, name, mortos):
+    """REJOIN: quem pede e a lista dos vizinhos que deu como mortos (nomes)."""
+    if len(mortos) > 255:
+        raise WireError("mortos a mais")
+    body = _pack_name(name) + bytes([len(mortos)])
+    for m in mortos:
+        body += _pack_name(m)
+    return encode(T_REJOIN, msg_id, body)
+
+
+def dec_rejoin(payload):
+    name, off = _unpack_name(payload, 0)
+    if off >= len(payload):
+        raise WireError("contador em falta")
+    count, off, mortos = payload[off], off + 1, []
+    for _ in range(count):
+        m, off = _unpack_name(payload, off)
+        mortos.append(m)
+    if off != len(payload):
+        raise WireError("bytes a mais")
+    return name, mortos
 
 
 # ---------------------------------------------------------------- NEIGHBOURS

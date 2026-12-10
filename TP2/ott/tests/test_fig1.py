@@ -29,13 +29,13 @@ def topo():
     return Topology(d)
 
 
-def corre(serve, watch, ate=30, kill=None, kill_at=30.0, extra=True):
+def corre(serve, watch, ate=30, kill=None, kill_at=30.0, extra=True, rejoin=True):
     t = topo()
     for no, streams in serve.items():
         t.nodes[no]["streams"] = list(streams)
     for no, streams in watch.items():
         t.nodes[no]["watch"] = list(streams)
-    s = Sim(t, node_opts={"data_interval": 0.05, "keepalive_dados": extra})
+    s = Sim(t, node_opts={"data_interval": 0.05, "keepalive_dados": extra, "rejoin": rejoin})
     s.start_all(spread=0.1)
     if kill:
         s.kill(kill, kill_at)
@@ -96,12 +96,15 @@ class TestComportamento(unittest.TestCase):
             for st in streams:
                 self.assertGreater(s.logic[c].rotas[st].frames_recebidas, 50, f"{c} {st}")
 
-    def test_morre_O7_C3_recupera_e_C2_fica_isolado(self):
-        s = corre({"S1": ["video1"]}, {c: ["video1"] for c in CLIENTES}, ate=80, kill="O7")
-        self.assertLess(buraco_max(s, "C3", 30.0), 5.0)           # S1-O2-O3-O5-O6-C3
-        self.assertEqual(buraco_max(s, "C2", 30.0), INF)          # C2 so tem O7
+    def test_morre_O7_C3_recupera_e_C2_so_com_o_bootstrapper(self):
+        """Sem o extra do bootstrapper o C2 (que so tem o O7) fica isolado; com ele recupera."""
+        sem = corre({"S1": ["video1"]}, {c: ["video1"] for c in CLIENTES}, ate=80, kill="O7", rejoin=False)
+        self.assertLess(buraco_max(sem, "C3", 30.0), 5.0)         # S1-O2-O3-O5-O6-C3
+        self.assertEqual(buraco_max(sem, "C2", 30.0), INF)        # C2 so tem O7
         for c in ("C1", "C4", "C5"):
-            self.assertLess(buraco_max(s, c, 30.0), 0.5, c)       # nem notam
+            self.assertLess(buraco_max(sem, c, 30.0), 0.5, c)     # nem notam
+        com = corre({"S1": ["video1"]}, {c: ["video1"] for c in CLIENTES}, ate=80, kill="O7")
+        self.assertLess(buraco_max(com, "C2", 30.0), 5.0)         # morte catastrofica: REJOIN
 
     def test_O2_e_ponto_unico_de_falha_do_S1_mas_nao_do_S2(self):
         s = corre({"S1": ["video1"], "S2": ["video3"]}, {"C1": ["video1"], "C4": ["video3"]}, ate=80, kill="O2")

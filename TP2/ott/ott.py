@@ -481,6 +481,7 @@ def cmd_node(a):
         abr_pairs=abr_pairs,
         keepalive_dados=a.keepalive,
         no_transit=a.no_transit,                                               # <--- NOVO
+        rejoin=not a.sem_rejoin,
     )
     if a.no_transit:                                                           # <--- NOVO
         print(f"[{a.name}] Modo no-transit ativo (nao reencaminha ADVERT de terceiros)", flush=True)
@@ -591,6 +592,8 @@ def main():
                    help="nao abre o servidor de estado (porta overlay+100); SIGUSR1 mostra a tabela de rotas")
     n.add_argument("--keepalive", action="store_true",
                    help="extra: os dados fazem de keepalive nas arestas ativas (menos HELLO, falha detetada mais depressa)")
+    n.add_argument("--sem-rejoin", action="store_true",
+                   help="desliga o extra da morte catastrofica (pedir vizinhos novos ao bootstrapper)")
     n.add_argument("--no-transit", action="store_true",                        # <--- NOVO
                    help="modo cliente/folha: nao reencaminha ADVERT nem trafego para outros vizinhos")
     n.add_argument("--data-interval", type=float, default=1.0,

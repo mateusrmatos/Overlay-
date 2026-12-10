@@ -67,7 +67,8 @@ def medir(topology, serve, watch, kill=None, kill_at=40.0, ate=None, janela=20.0
         "regime_controlo_por_s": round(sum(por_s.values()) - dados, 1),
         "regime_por_tipo": {k: round(v, 1) for k, v in por_s.items()},
         "bootstrapper_apos_arranque": len([p for p in s.trace
-                                           if BOOT in (p[1], p[2]) and p[0] > ARRANQUE_ATE]),
+                                           if BOOT in (p[1], p[2]) and p[0] > ARRANQUE_ATE
+                                           and p[3] not in (wire.T_REJOIN, wire.T_NEIGHBOURS)]),
         "clientes": {},
     }
     for no, _ in watch:
