@@ -9,9 +9,15 @@ fonte() {  # $1 = numero da stream
     1) echo testsrc2 ;; 2) echo smptebars ;; 3) echo rgbtestsrc ;; 4) echo testsrc ;;
   esac
 }
+filtro() {  # padroes estaticos (barras, gradientes) rodam de cor, para se ver que o video esta vivo
+  case "$1" in
+    2|3) echo "hue=H=2*PI*t/8" ;;
+    *)   echo "null" ;;
+  esac
+}
 emite() {  # $1 = numero da stream
-  ffmpeg -loglevel error -re -f lavfi -i "$(fonte $1)=size=640x360:rate=25" -c:v mpeg2video -b:v 800k \
-         -f mpegts "udp://127.0.0.1:888$1?pkt_size=1316"
+  ffmpeg -loglevel error -re -f lavfi -i "$(fonte $1)=size=640x360:rate=25" -vf "$(filtro $1)" \
+         -c:v mpeg2video -b:v 800k -g 12 -f mpegts "udp://127.0.0.1:888$1?pkt_size=1316"
 }
 case "$1" in
   emitir)
