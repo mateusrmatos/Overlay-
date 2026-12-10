@@ -131,7 +131,7 @@ class Rota:
     __slots__ = (
         "stream", "server", "origem", "custo", "seq", "last_updated",
         "destinos", "alternativas", "seq_por_srv", "local", "consumo_local",
-        "frames_enviadas", "frames_recebidas", "ultima_frame", "visto",
+        "frames_enviadas", "frames_recebidas", "ultima_frame", "visto", "suspeita_de",
     )
 
     def __init__(self, stream, server, origem, custo, seq, now=0.0, local=False):
@@ -152,6 +152,11 @@ class Rota:
         self.frames_recebidas = 0
         self.ultima_frame = None
         self.visto = {}           # destino -> instante do ultimo ACTIVATE (soft state)
+        self.suspeita_de = None   # origem atual sob suspeita (mantida: sem alternativa viavel)
+
+    @property
+    def origem_suspeita(self):
+        return self.suspeita_de is not None and self.suspeita_de == self.origem
 
     @property
     def tem_montante(self):
@@ -733,6 +738,9 @@ class Node:
         for v in self.vizinhos.values():
             if v.suspeito and v.last_heard is not None and v.last_heard > v.suspeito_em:
                 v.suspeito = False
+                for r in self.rotas.values():
+                    if r.suspeita_de == v.name:
+                        r.suspeita_de = None
                 acts.append(Log(f"vizinho {v.name} voltou a dar sinal (estava so lento ou sem dados; nao tinha caido)"))
             if v.alive and v.last_heard is not None and now - v.last_heard > self._limite_silencio(v):
                 self._vizinho_caiu(acts, now, v)
@@ -1011,7 +1019,8 @@ class Node:
                 r.seq_por_srv[server] = (seq, now)
 
             eh_mesma_origem = (vizinho_origem == r.origem)
-            melhor_alternativa = (r.origem is None) or self._melhor_com_histerese(novo_custo, r.custo)
+            melhor_alternativa = (r.origem is None) or (r.origem_suspeita and vizinho_origem != r.origem) \
+                or self._melhor_com_histerese(novo_custo, r.custo)
 
             if eh_mesma_origem or melhor_alternativa:
                 origem_antiga = r.origem
@@ -1054,7 +1063,8 @@ class Node:
         # Caso 3a: Nova ronda de anuncio do servidor (seq mais recente)
         if seq_novo:
             eh_mesma_origem = (vizinho_origem == r.origem)
-            melhor_alternativa = (r.origem is None) or self._melhor_com_histerese(novo_custo, r.custo)
+            melhor_alternativa = (r.origem is None) or (r.origem_suspeita and vizinho_origem != r.origem) \
+                or self._melhor_com_histerese(novo_custo, r.custo)
             if not (eh_mesma_origem or melhor_alternativa):
                 r.alternativas[vizinho_origem] = (novo_custo, seq, server)
                 return False
@@ -1154,7 +1164,7 @@ class Node:
             if r.origem == nome_viz:
                 self._failover_rota(acts, r, nome_viz, now)
 
-    def _failover_rota(self, acts, r, perdida, now, motivo=""):
+    def _failover_rota(self, acts, r, perdida, now, motivo="", manter_sem_alternativa=False):
         """A origem `perdida` de r deixou de servir: muda para uma alternativa VIAVEL ou fica sem origem."""
         tinha_jusante = r.tem_jusante
         dist_viavel = r.custo      # custo que tinha pela origem perdida
@@ -1180,6 +1190,13 @@ class Node:
             if tinha_jusante:
                 self._enviar_controlo_rota(acts, wire.T_ACTIVATE, r.origem, r.stream)
             return True
+        if manter_sem_alternativa:
+            # so SUSPEITAMOS de `perdida` (pode ser latencia): sem alternativa viavel nao largamos a
+            # origem, senao os DATA que ainda chegam eram descartados (RPF) e o ramo era podado
+            r.suspeita_de = perdida
+            acts.append(Log(f"rota {r.stream}: {perdida} suspeito mas sem alternativa viavel; mantenho-o como "
+                            f"origem (aceito logo um anuncio mais recente de outro vizinho){motivo}"))
+            return False
         r.origem, r.custo = None, float("inf")
         acts.append(Log(f"rota {r.stream} perdeu a origem {perdida} e nao tem alternativas!{motivo}"))
         return False
@@ -1194,7 +1211,7 @@ class Node:
         for r in self.rotas.values():
             if not r.local and r.origem == v.name and r.ativa:
                 tinha_jusante = r.tem_jusante
-                if self._failover_rota(acts, r, v.name, now, motivo=" [suspeita]") and tinha_jusante:
+                if self._failover_rota(acts, r, v.name, now, motivo=" [suspeita]", manter_sem_alternativa=True) and tinha_jusante:
                     self._enviar_controlo_rota(acts, wire.T_DEACTIVATE, v.name, r.stream)
 
     def _expirar_rotas(self, acts, now):
