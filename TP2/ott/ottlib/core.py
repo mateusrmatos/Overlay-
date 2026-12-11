@@ -222,7 +222,7 @@ class Node:
         self.vizinhos = {}        # nome -> Vizinho
         self.rotas = {}           # stream -> Rota (Tabela de Rotas)
         self.pending = {}         # msg_id -> Pending (mensagens fiaveis)
-        self.probes = {}          # msg_id -> (nome, t_envio): HELLO periodico
+        self.probes = {}          # msg_id -> (nome, t_envio, vivo_no_envio): HELLO periodico
         self.desejadas = set(watch)  # streams que este no (cliente) quer consumir
         self.abr_regras = []      # lista de ABRRegra (extra ABR HD <-> SD)
         for hd, sd in abr_pairs:
@@ -415,7 +415,7 @@ class Node:
     def _on_ack(self, acts, now, src, mid, payload):
         sonda = self.probes.pop(mid, None)
         if sonda is not None:
-            self._on_sonda_ack(acts, now, src, *sonda)
+            self._on_sonda_ack(acts, now, src, *sonda[:2])
             return
         p = self._settle(acts, mid)
         if p is None:
@@ -741,13 +741,15 @@ class Node:
         acts.append(SetTimer(("tick",), self._tick_period))
         # Sondas HELLO sem resposta dentro do prazo contam como amostra de perda na ligacao
         novas_probes = {}
-        for m, (nome, t_envio) in self.probes.items():
+        for m, (nome, t_envio, vivo_no_envio) in self.probes.items():
             v = self.vizinhos.get(nome)
             if now - t_envio >= self._probe_timeout(v):
-                if v is not None and v.alive:
+                # so e perda se o vizinho estava vivo quando a sonda saiu: sondas enviadas a um vizinho
+                # morto (ou ainda a arrancar) expiravam DEPOIS do regresso e inflacionavam a perda (~25 s)
+                if v is not None and v.alive and vivo_no_envio:
                     v.loss = (1.0 - LOSS_ALPHA) * v.loss + LOSS_ALPHA * 1.0
             else:
-                novas_probes[m] = (nome, t_envio)
+                novas_probes[m] = (nome, t_envio, vivo_no_envio)
         self.probes = novas_probes
 
         for v in self.vizinhos.values():
@@ -769,7 +771,7 @@ class Node:
                 continue                    # aresta com dados: o proprio video prova que esta viva
             v.last_probe = now
             mid = self._new_id()
-            self.probes[mid] = (v.name, now)
+            self.probes[mid] = (v.name, now, v.alive)
             self._send(acts, v.addr, wire.enc_name_msg(wire.T_HELLO, mid, self.name))
         # soft state do ACTIVATE (sempre, nao so com o extra): um ACTIVATE perdido repete-se e um
         # DEACTIVATE perdido deixa o destino expirar, por isso nunca ficam ramos ativos por engano
