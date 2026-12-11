@@ -132,7 +132,9 @@ def main():
         por_tipo[nt] += 1
         if tipo == wire.T_DATA:
             st, fs, _ = wire.dec_data(corpo)
-            d = data.setdefault((n(sip), n(dip), st), [0, ts - t0, ts - t0, fs, fs])
+            d = data.setdefault((n(sip), n(dip), st), [0, ts - t0, ts - t0, fs, fs, 0.0, 0.0])
+            if d[0] and (ts - t0) - d[2] > d[5]:
+                d[5], d[6] = (ts - t0) - d[2], d[2]          # maior intervalo e onde comecou
             d[0] += 1
             d[2] = ts - t0
             d[3], d[4] = min(d[3], fs), max(d[4], fs)
@@ -149,11 +151,11 @@ def main():
     for k, v in por_tipo.most_common():
         print(f"   {k:<12} {v}")
     if data:
-        print("\n== DATA por fluxo (origem -> destino, stream): pacotes, intervalo, frames")
-        for (o, d, st), (c, p, u, mn, mx) in sorted(data.items()):
+        print("\n== DATA por fluxo (origem -> destino, stream): pacotes, intervalo, frames, maior buraco")
+        for (o, d, st), (c, p, u, mn, mx, gap, gap_em) in sorted(data.items()):
             dur = max(u - p, 1e-9)
             print(f"   {o:>4} -> {d:<4} {st:<7} {c:>5} pacotes  de {p:6.2f}s a {u:6.2f}s  "
-                  f"(~{(c - 1) / dur:.1f}/s)  frames {mn}..{mx}")
+                  f"(~{(c - 1) / dur:.1f}/s)  frames {mn}..{mx}  maior buraco {gap:.2f}s (a partir de {gap_em:.2f}s)")
     lista = controlo if a.tudo else controlo[:a.max]
     print(f"\n== Controlo ({len(lista)} de {len(controlo)}):   tempo  origem -> destino   tipo  #msg_id  detalhe")
     for t, o, d, nt, mid, extra in lista:
