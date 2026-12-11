@@ -231,7 +231,7 @@ def _handle_node_cmd(rt, line):
         rt.say("  abr <hd> <sd> [porta]     - ativar ABR automatico HD <-> SD")
         rt.say("  abr off                   - desativar regras ABR")
         rt.say("  trace (t)                 - ligar/desligar trace de pacotes em direto")
-        rt.say("  quit (q)                  - encerrar o no")
+        rt.say("  quit (q)                  - sair de proposito: avisa os vizinhos (BYE). Ctrl+C = crash, sem aviso")
         return
 
     if cmd in ("vizinhos", "v"):
@@ -364,9 +364,10 @@ def _handle_node_cmd(rt, line):
         return
 
     if cmd in ("quit", "exit", "q"):
-        rt.say("a encerrar no...")
-        if rt.stop_event is not None:
-            rt.stop_event.set()
+        rt.say("a encerrar no (saida ordenada: aviso os vizinhos)...")
+        rt.run(rt.logic.despedir(rt.now()))
+        if rt.stop_event is not None:          # pequeno atraso: o socket tem de enviar os BYE antes de fechar
+            asyncio.get_running_loop().call_later(0.2, rt.stop_event.set)
         return
 
     rt.say(f"comando desconhecido: {cmd!r} (escreve 'help' para ver a lista)")
@@ -482,6 +483,7 @@ def cmd_node(a):
         keepalive_dados=a.keepalive,
         no_transit=a.no_transit,                                               # <--- NOVO
         rejoin=not a.sem_rejoin,
+        loss_aware=not a.sem_perda,
     )
     if a.no_transit:                                                           # <--- NOVO
         print(f"[{a.name}] Modo no-transit ativo (nao reencaminha ADVERT de terceiros)", flush=True)
@@ -594,6 +596,8 @@ def main():
                    help="extra: os dados fazem de keepalive nas arestas ativas (menos HELLO, falha detetada mais depressa)")
     n.add_argument("--sem-rejoin", action="store_true",
                    help="desliga o extra da morte catastrofica (pedir vizinhos novos ao bootstrapper)")
+    n.add_argument("--sem-perda", action="store_true",
+                   help="experiencia A/B: a metrica ignora a perda de pacotes (so atraso medido)")
     n.add_argument("--no-transit", action="store_true",                        # <--- NOVO
                    help="modo cliente/folha: nao reencaminha ADVERT nem trafego para outros vizinhos")
     n.add_argument("--data-interval", type=float, default=1.0,

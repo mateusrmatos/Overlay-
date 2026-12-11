@@ -37,12 +37,13 @@ T_PROBE = 10
 T_ECHO = 11
 T_DATA = 12        # pacote de dados/video (upstream -> downstream pelas rotas ativas)
 T_REJOIN = 13      # no isolado -> bootstrapper: "morreram os meus vizinhos X, Y: dá-me outros" (morte catastrofica)
+T_BYE = 14         # no que vai sair de proposito (comando quit) -> vizinhos: "saio ja, nao esperem os 3 s"
 
 NOMES = {
     T_REGISTER: "REGISTER", T_NEIGHBOURS: "NEIGHBOURS", T_HELLO: "HELLO", T_ACK: "ACK",
     T_ADVERT: "ADVERT", T_QUERY: "QUERY", T_REPLY: "REPLY", T_ACTIVATE: "ACTIVATE",
     T_DEACTIVATE: "DEACTIVATE", T_PROBE: "PROBE", T_ECHO: "ECHO", T_DATA: "DATA",
-    T_REJOIN: "REJOIN",
+    T_REJOIN: "REJOIN", T_BYE: "BYE",
 }
 
 HDR = struct.Struct("!BBH")

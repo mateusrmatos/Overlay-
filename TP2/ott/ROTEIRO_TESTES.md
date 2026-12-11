@@ -11,7 +11,7 @@ Pontos unicos de falha no BASE (um so vizinho): C2-O7, C4/C5-O5, C3-O6, C1-O3, S
 
 ## 0. Preparar (uma vez)
 Na VM do CORE:  cd /home/core/Overlay-/TP2/ott && git fetch && git checkout miguel-extras && git pull
-(ou copiar a pasta TP2/ott do Mac). Correr os testes da simulacao:  python3 -m unittest discover -s tests  (94 OK).
+(ou copiar a pasta TP2/ott do Mac). Correr os testes da simulacao:  python3 -m unittest discover -s tests  (101 OK).
 IMPORTANTE: depois de um git pull, reiniciar TODOS os nos (as correcoes sao do lado dos nos, nao so do B).
 
 ## 1. Arrancar (um terminal por no; o CORE abre-os com duplo clique)
@@ -50,6 +50,10 @@ T17 CENARIO DENSO:     (1) matar B e relancar com  TOPO=fig1_denso ./lancar.sh B
 T18 Copia unica:       captura no S1 (tcpdump -i any -n -w /home/core/captura_S1.pcap udp port 5000): so o C1 a ver video1; depois os 5 clientes. O S1 emite o mesmo numero de DATA/s nos dois casos
                        (sim: 10/s com 1 ou 5 clientes; a arvore com 5 clientes tem 10 ligacoes, unicast precisaria de 18). Ver DATA por segundo com pcap_resumo.
 T19 Datagrama grande:  no S1 em MODO=video, emitir com  pkt_size=2000  -> o S1 imprime UMA vez "datagrama de ... B > 1400 B descartado" e nao chega vídeo; com pkt_size=1316 funciona.
+T20 Saida ordenada:    no terminal de um no escrever  quit  (NAO Ctrl+C): o no avisa os vizinhos (BYE) e sai. Os vizinhos escrevem "X avisou que vai sair (BYE): reencaminho ja" e mudam de pai em ms,
+                       sem esperar os 3 s do CAIU. Ctrl+C continua a ser um crash (sem BYE) -> comparar as duas formas no mesmo no (ex. O7 no DENSO, captura no C2/C3 com pcap_resumo).
+                       Esperado (sim): DENSO O7: buraco 0.4 s com quit vs 4.4 s com Ctrl+C; BASE O7 (C2 isolado): 0.2 s e REJOIN imediato (sem os 10 s de confirmacao) vs 10.3 s.
+                       No B (--trace) continua a chegar so o REJOIN dos nos isolados, nunca nada durante o funcionamento normal.
 T9  Wireshark:         captura no C3 (so tem o vizinho O6): numa shell extra  tcpdump -i any -n -w /home/core/captura_C3.pcap udp port 5000 ;
                        relancar o C3 a meio; depois  python3 pcap_resumo.py /home/core/captura_C3.pcap --topology cenarios/fig1.json [--tudo]
                        (le o .pcap e descodifica HELLO/ACK, ADVERT, ACTIVATE, DATA; ACK diz a que mensagem responde; mostra o maior buraco de DATA)
@@ -68,4 +72,4 @@ Numeros prontos da simulacao: recuperacao ~1 s com extra vs ~3-4 s sem; HELLO+AC
 failover so reencaminha, a morte so ao fim de 3 s; REJOIN 10.0-10.2 s apos a morte catastrofica.
 Bootstrapper: BASE = 0 contactos sem falhas e so 1-2 quando um cliente perde o unico vizinho; DENSO = 0 em qualquer morte simples ou dupla (O2+O7).
 Copia unica no servidor: 10 pacotes/s com 1 ou 5 clientes; arvore de 10 ligacoes vs 18 em unicast (-44%).
-Testes: 94 na simulacao (ciclo O5<->O6, perdas espurias, latencia subita, cenario denso, no-transit, copia unica, tamanho do datagrama).
+Testes: 101 na simulacao (ciclo O5<->O6, perdas espurias, latencia subita, cenario denso, no-transit, copia unica, tamanho do datagrama).

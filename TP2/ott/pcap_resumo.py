@@ -82,7 +82,7 @@ def nomes_da_topologia(caminho):
 
 def descreve(tipo, payload):
     try:
-        if tipo in (wire.T_HELLO, wire.T_REGISTER):
+        if tipo in (wire.T_HELLO, wire.T_REGISTER, wire.T_BYE):
             return f"de {wire.dec_name_msg(payload)}"
         if tipo == wire.T_ADVERT:
             st, srv, seq, custo = wire.dec_advert(payload)

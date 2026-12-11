@@ -20,7 +20,8 @@ BOOT = "BOOT"
 
 
 class Sim:
-    def __init__(self, topo, seed=1, mgmt_delay=0.001, mgmt_loss=0.0, verbose=False, node_opts=None):
+    def __init__(self, topo, seed=1, mgmt_delay=0.001, mgmt_loss=0.0, verbose=False, node_opts=None, jitter_ms=0.0):
+        self.jitter = jitter_ms / 1000.0      # variacao aleatoria do atraso de cada pacote (0..jitter)
         self.node_opts = dict(node_opts or {})      # opcoes passadas a cada core.Node
         self.topo = topo if isinstance(topo, Topology) else Topology(topo)
         self.rng = random.Random(seed)
@@ -49,6 +50,10 @@ class Sim:
 
     def kill(self, nome, at):
         self._push(at, "kill", nome)
+
+    def leave(self, nome, at):
+        """Saida ordenada (comando quit): envia BYE aos vizinhos e so depois deixa de existir."""
+        self._push(at, "leave", nome)
 
     def restart(self, nome, at):
         self._push(at, "start", nome)
@@ -80,6 +85,12 @@ class Sim:
                 **{**self.node_opts, **({"no_transit": True} if info.get("no_transit") else {})},
             )
         self._exec(nome, logic.start(self.now))
+
+    def _ev_leave(self, nome):
+        logic = self.logic.get(nome)
+        if logic is not None:
+            self._exec(nome, logic.despedir(self.now))
+        self._ev_kill(nome)
 
     def _ev_kill(self, nome):
         self.logic[nome] = None
@@ -172,7 +183,8 @@ class Sim:
             self._trace(de, para, tipo, mid, "perdido")
             return
         self._trace(de, para, tipo, mid, "enviado")
-        self._push(self.now + p["delay"], "deliver", para, self._src_addr(de, para), data)
+        self._push(self.now + p["delay"] + (self.rng.uniform(0.0, self.jitter) if self.jitter else 0.0),
+                   "deliver", para, self._src_addr(de, para), data)
 
     # ---------------------------------------------------------------- registo
     def _trace(self, de, para, tipo, mid, estado):

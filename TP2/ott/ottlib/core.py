@@ -78,7 +78,7 @@ class Pending:
 class Vizinho:
     """O que um no sabe de um vizinho: so isto. Nunca o grafo completo."""
     __slots__ = ("name", "addr", "alive", "last_heard", "rtt", "srtt", "min_rtt", "loss",
-                 "last_data", "gap", "last_probe", "suspeito", "suspeito_em")
+                 "last_data", "gap", "last_probe", "suspeito", "suspeito_em", "bye")
 
     def __init__(self, name, addr):
         self.name, self.addr = name, addr
@@ -90,6 +90,7 @@ class Vizinho:
         self.last_probe = None    # instante do ultimo HELLO periodico enviado
         self.suspeito = False     # ja reencaminhamos as rotas por silencio de dados (sem o dar como morto)
         self.suspeito_em = None
+        self.bye = False          # avisou que ia sair de proposito (BYE): saida certa, nao e so silencio
 
     def __repr__(self):
         return f"Vizinho({self.name}, {self.addr}, {'vivo' if self.alive else 'sem contacto'})"
@@ -218,7 +219,8 @@ class Node:
                  metric="srtt", hysteresis=ROUTE_HYSTERESIS,
                  keepalive_dados=False, tick_interval=None, active_hello_interval=10.0,
                  refresh_interval=3.0, silence_factor=4.0, silence_min=0.5, silence_confirm=0.3,
-                 no_transit=False, rejoin=True, rejoin_confirm=REJOIN_CONFIRM):   # <--- NOVO
+                 no_transit=False, rejoin=True, rejoin_confirm=REJOIN_CONFIRM,
+                 loss_aware=True):   # <--- NOVO
         self.name = name
         self.boot_addr = tuple(boot_addr)
         self.hello_interval, self.dead_after = hello_interval, dead_after
@@ -239,6 +241,7 @@ class Node:
         self.player_addrs = {s: tuple(addr) for s, addr in (player_addrs or {}).items()}
         self.ingested_streams = set(ingested_streams)
         self.metric = metric
+        self.loss_aware = bool(loss_aware)   # False = metrica so com atraso (experiencia A/B: --sem-perda)
         self.hysteresis = hysteresis
         self.no_transit = bool(no_transit)                                # <--- NOVO
         self.rejoin = bool(rejoin)      # extra: morte catastrofica -> pede vizinhos novos ao bootstrapper
@@ -341,6 +344,7 @@ class Node:
                 wire.T_ACTIVATE: self._on_activate,
                 wire.T_DEACTIVATE: self._on_deactivate,
                 wire.T_DATA: self._on_data,
+                wire.T_BYE: self._on_bye,
             }.get(tipo)
             if handler is None:
                 acts.append(Log(f"ignorei {wire.nome_do_tipo(tipo)} de {src[0]} (ainda nao implementado)"))
@@ -924,8 +928,32 @@ class Node:
         if era_morto:
             self._enviar_rotas_conhecidas_a(acts, v)
 
-    def _vizinho_caiu(self, acts, now, v):
-        acts.append(Log(f"vizinho {v.name} CAIU (sem sinal ha {now - v.last_heard:.1f}s)"))
+    # ------------------------------------------------------------ extra: saida ordenada (BYE)
+    def despedir(self, now):
+        """Chamado pelo comando `quit`: avisa os vizinhos vivos de que vamos sair, para eles reencaminharem
+        logo em vez de esperarem os 3 s de silencio. UDP: cada BYE vai duas vezes (se ambos se perderem, a
+        deteção normal por silencio trata do resto). Ctrl+C NAO passa por aqui: continua a ser uma 'morte'."""
+        acts = [Log("a sair de proposito: aviso os vizinhos (BYE)")]
+        for v in self.vizinhos.values():
+            if v.alive:
+                for _ in range(2):
+                    mid = self._new_id()
+                    self._send(acts, v.addr, wire.enc_name_msg(wire.T_BYE, mid, self.name))
+        return acts
+
+    def _on_bye(self, acts, now, src, mid, payload):
+        """Um vizinho avisou que sai: tratamos como CAIU, mas logo e com a certeza de que nao e latencia."""
+        nome = wire.dec_name_msg(payload)
+        v = self._vizinho_por_addr(src)
+        if v is None or v.name != nome or not v.alive:      # desconhecido, nome trocado ou ja dado como caido
+            return
+        acts.append(Log(f"vizinho {v.name} avisou que vai sair (BYE): reencaminho ja"))
+        self._vizinho_caiu(acts, now, v, bye=True)
+
+    def _vizinho_caiu(self, acts, now, v, bye=False):
+        if not bye:
+            acts.append(Log(f"vizinho {v.name} CAIU (sem sinal ha {now - v.last_heard:.1f}s)"))
+        v.bye = bye
         v.alive = False
         v.suspeito = False        # ja nao e "suspeito": e CAIDO (evita "nao tinha caido" quando regressar)
         v.rtt = v.srtt = v.min_rtt = None
@@ -952,12 +980,17 @@ class Node:
             return
         # Confirmacao: so e morte catastrofica se o silencio total durar rejoin_confirm segundos. Um salto de
         # latencia calaria os vizinhos 3 s (dead_after) mas eles voltam: nao vale a pena incomodar o bootstrapper.
+        # Excecao: se TODOS os vizinhos se despediram (BYE), a saida e certa, nao pode ser latencia: sem espera.
+        espera = 0.0 if all(v.bye for v in self.vizinhos.values()) else self.rejoin_confirm
         if self._isolado_desde is None:
             self._isolado_desde = max((v.last_heard for v in self.vizinhos.values() if v.last_heard is not None),
                                       default=now)
-            acts.append(Log(f"sem nenhum vizinho vivo: espero {self.rejoin_confirm:.0f} s de silencio total antes "
-                            f"de pedir ao bootstrapper (pode ser so latencia)"))
-        if now - self._isolado_desde < self.rejoin_confirm:
+            if espera:
+                acts.append(Log(f"sem nenhum vizinho vivo: espero {self.rejoin_confirm:.0f} s de silencio total antes "
+                                f"de pedir ao bootstrapper (pode ser so latencia)"))
+            else:
+                acts.append(Log("sem nenhum vizinho vivo e todos se despediram (BYE): saida certa, sem espera"))
+        if now - self._isolado_desde < espera:
             return
         if any(p.kind == "REJOIN" for p in self.pending.values()):
             return
@@ -993,7 +1026,7 @@ class Node:
             return DEFAULT_LINK_COST_MS
         # v.srtt esta em segundos (ida e volta); dividimos por 2 para atraso unidirecional em ms
         base_ms = max(MIN_LINK_COST_MS, v.srtt * 500.0)
-        if v.loss < LOSS_DEADZONE:
+        if not self.loss_aware or v.loss < LOSS_DEADZONE:
             return base_ms
         # Metrica composta: atraso escalado por ETX + penalizacao aditiva de perda
         fator = 1.0 / max(0.05, 1.0 - v.loss)

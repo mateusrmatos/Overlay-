@@ -1,0 +1,41 @@
+# Resultados medidos no CORE (para o relatorio)
+
+Medidos com tcpdump no cliente afetado + `pcap_resumo.py --buracos` (buraco por destino e stream, de qualquer origem).
+Todos com `--keepalive`, todos os nos relancados depois do ultimo `git pull`.
+
+## Cenario BASE (Figura 1 + S2)
+| Experiencia | Resultado |
+|---|---|
+| Morte do O7, captura no C3 (3 mortes) | video1: 1.72 / 1.52 / 2.02 s (media 1.75 s); video4 (via S2) sem buraco |
+| Morte catastrofica (cliente fica sem vizinhos), com REJOIN | REJOIN 10.0-10.2 s apos a morte; buraco ~10.3 s (sim); contacto ao B so nestes casos |
+| Perda 20% (netem) O7->O6 | O6 muda video1 de O7 para O5 uma vez, sem CAIU; volta ~20 s depois, uma vez |
+| Perda 100% (buraco negro) | suspeita 0.9 s, failover ~1.2 s, CAIU 3.2 s; ~1 s de congelamento |
+| Latencia 500 ms / 1000 ms | ninguem e dado como CAIU; video continua |
+| Falha dupla O7+O5 (2 s depois) | C2/C4/C5 recuperam por REJOIN; C1 perde video3 e C3 perde video1 (particao real) |
+
+## Cenario DENSO (BASE + 6 ligacoes redundantes) — B arrancado com TOPO=fig1_denso
+Arvore inicial: todos os clientes recebem as streams pedidas; as ligacoes novas sao usadas (ex. C1 recebe video1/video3 pelo O2).
+| Experiencia | Resultado |
+|---|---|
+| Morte do O7 (no mais central, 7 vizinhos), captura no C3 | video4: 1.12 s; video1: 2.93 s; **0 REJOIN no B**; todos os clientes mantem as suas streams |
+| Regresso do O7 | volta a vizinho; so alguns clientes mudam de pai (histerese 15%); arvore ativa estavel 30 s (so uma rota inativa do O3 se ajustou O5->O2) |
+| Morte do O5, captura no C4 | video3: 2.32 s (O5 -> O3); video2: 0.11 s (sem corte); REJOIN no B: 0 (confirmado) |
+| Morte dupla O2 (~42.7 s) + O7 (~45.2 s), captura no C2 | video2: 1.82 s (O7 -> O6); video1: 1.82 s (O2 morre, retoma por O7) e depois 1.31 s (O7 morre, C2 -> O6); depois disso maior buraco 0.12 s ate ao fim (72 s); REJOIN no B: 0 (confirmado) |
+
+Notas para o texto:
+- Contraste: a mesma morte do O5 no BASE isola C4/C5 -> 2 REJOIN e ~10 s; no DENSO 0 REJOIN e 2.3 s.
+- Estabilidade > otimalidade: apos o regresso do O7 nem todos os clientes voltam ao caminho mais barato (histerese de 15%, custos ~1 ms).
+- O S1 emite uma copia por RAMO da arvore (nao por cliente): 1 no BASE (S1 so tem uma ligacao), ate 2 no DENSO.
+
+Resumo do contraste com o BASE: morte do O7/O5 no DENSO = 1.1-2.9 s e 0 contactos ao B; no BASE o cliente isolado espera ~10 s e contacta o B.
+Pior caso medido no DENSO: 2.93 s (video1 no C3, morte do O7), 1.82 s na morte dupla O2+O7.
+
+## Saida ordenada (BYE) — medido na SIMULACAO (a confirmar no CORE com o T20)
+Mesmo no, mesmo instante: `quit` (BYE) contra Ctrl+C (crash). Pior buraco de qualquer cliente/stream.
+| No | DENSO crash | DENSO BYE | BASE crash | BASE BYE |
+|---|---|---|---|---|
+| O7 | 4.41 s | 0.41 s | 10.3 s (1 REJOIN) | 0.2 s (1 REJOIN, imediato) |
+| O5 | 4.41 s | 0.31 s | 10.3 s (2 REJOIN) | 0.2 s (2 REJOIN, imediato) |
+| O6 | 1.0 s | 0.2 s | 10.2 s | 0.2 s |
+| O3 | 1.0 s | 0.1 s | 10.2 s | 0.2 s |
+Com BYE o vizinho reencaminha em milissegundos (nao espera os 3 s) e, se ficar isolado, vai ao bootstrapper sem os 10 s de confirmacao: saida certa nao pode ser latencia.
