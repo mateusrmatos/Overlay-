@@ -25,7 +25,14 @@ T8  Video real:        MODO=video ./lancar.sh S1 (e S2, O*, C*) ; ./video.sh emi
                        (MODO=video tem de ser usado em TODOS os S* e C*; os C* abrem um player por stream)
 T10 Perda (netem):     no O7: ./netem.sh O6 perda 20  -> O6 muda video1 de O7 para O5 uma so vez (custo O7 sobe, sem CAIU); ./netem.sh O6 limpar -> volta ao O7 (~20 s depois, uma so vez)
 T11 Buraco negro:      no O7: ./netem.sh O6 perda 100 -> suspeita 0.9 s, failover ~1.2 s (ADVERT novo do O5), CAIU 3.2 s; video congela ~1 s; limpar -> O7 volta a vizinho e a origem
-T9  Wireshark:         captura numa ligacao do O5: ver HELLO/ACK, ADVERT, ACTIVATE e DATA (UDP, porta 5000)
+T12 Falhas multiplas:  matar O7 e 2 s depois O5 -> C2 (REJOIN->O2), C4/C5 (REJOIN->O3 e O6) recuperam; C1 perde video3 e C3 perde video1 (particao real, clientes sao no_transit); relancar O7/O5 -> tudo volta, sem vaivem
+T13 Dois servidores:   matar S1 e S2 -> rotas sem origem, ~7 s de rotas fantasma que expiram sozinhas, rede em silencio ~16 s; relancar S2 e S1 -> streams voltam (seq novo aceite)
+T14 Reinicios do O5:   3 ciclos de matar/relancar O5 -> custos 0.5-1.4 ms sem perda espuria, todas as streams chegam
+T9  Wireshark:         captura no C3 (so tem o vizinho O6): numa shell extra  tcpdump -i any -n -w /home/core/captura_C3.pcap udp port 5000 ;
+                       relancar o C3 a meio; depois  python3 pcap_resumo.py /home/core/captura_C3.pcap --topology cenarios/fig1.json [--tudo]
+                       (le o .pcap e descodifica HELLO/ACK, ADVERT, ACTIVATE, DATA; ACK diz a que mensagem responde; mostra o maior buraco de DATA)
+                       Medido: ACTIVATE refresca de 3 s em 3 s com ACK em 1 ms; ADVERT de 2 s em 2 s (seq+1); arranque do cliente: REGISTER->ACTIVATE em 2 ms,
+                       primeiro DATA 90 ms depois (periodo de emissao); buraco total 1.21 s, dos quais ~1.1 s sao o relancamento manual do no.
 
 ## 3. O que o professor quer ver (do que nos disse)
 - Rota/arvore visivel a qualquer momento (T1/T2); cada no so ve o antecessor (Etapa 3 fechada).
