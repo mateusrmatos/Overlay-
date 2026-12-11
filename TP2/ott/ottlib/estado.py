@@ -24,7 +24,10 @@ def formata_tabela(est):
         if not v["vivo"]:
             viz.append(f"{v['nome']}=" + ("CAIDO" if v.get("visto") else "sem contacto"))
         else:
-            viz.append(f"{v['nome']}={_ms(v['custo_ms'])}ms" + ("(suspeito)" if v.get("suspeito") else ""))
+            extra = ""
+            if v.get("perda", 0) >= 0.005 or (v.get("srtt_ms") or 0) > 10:   # so quando ha algo a explicar
+                extra = f"[rtt={_ms(v.get('srtt_ms'))}ms perda={v.get('perda', 0) * 100:.0f}%]"
+            viz.append(f"{v['nome']}={_ms(v['custo_ms'])}ms{extra}" + ("(suspeito)" if v.get("suspeito") else ""))
     L.append("vizinhos (custo da ligacao): " + ("  ".join(viz) if viz else "-"))
     if not est["rotas"]:
         L.append("(sem rotas)")

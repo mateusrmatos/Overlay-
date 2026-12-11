@@ -239,7 +239,8 @@ class Node:
         inf = float("inf")
         viz = [{"nome": v.name, "vivo": v.alive, "suspeito": v.suspeito, "visto": v.last_heard is not None,
                 "custo_ms": round(self.custo_ligacao(v.name), 2) if v.srtt else None,
-                "srtt_ms": round(v.srtt * 1000.0, 2) if v.srtt else None}
+                "srtt_ms": round(v.srtt * 1000.0, 2) if v.srtt else None,
+                "perda": round(v.loss, 3)}
                for v in sorted(self.vizinhos.values(), key=lambda v: v.name)]
         rotas = [{"fluxo": r.stream, "servidor": r.server, "origem": r.origem,
                   "custo": None if r.custo == inf else round(r.custo, 2),
