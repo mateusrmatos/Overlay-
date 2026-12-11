@@ -117,6 +117,8 @@ def main():
     data = {}                                  # (origem, stream) -> [n, primeiro_t, ultimo_t, min_frame, max_frame]
     controlo = []
     lista_buracos = []
+    ultimo = {}                                # (destino, stream) -> (t, origem): o que o cliente RECEBEU, venha de quem vier
+    maior = {}                                 # (destino, stream) -> (duracao, inicio, origem_antes, origem_depois)
     t0 = None
     for ts, link, dados in le_pcap(a.pcap):
         u = udp_de(link, dados)
@@ -136,8 +138,14 @@ def main():
         if tipo == wire.T_DATA:
             st, fs, _ = wire.dec_data(corpo)
             d = data.setdefault((n(sip), n(dip), st), [0, ts - t0, ts - t0, fs, fs, 0.0, 0.0])
-            if a.buracos and d[0] and (ts - t0) - d[2] > a.buracos:
-                lista_buracos.append(((ts - t0) - d[2], d[2], n(sip), n(dip), st))
+            ant = ultimo.get((n(dip), st))
+            if ant is not None:                  # buraco medido por (destino, stream): um failover muda a origem
+                dur_b = (ts - t0) - ant[0]
+                if dur_b > maior.get((n(dip), st), (0,))[0]:
+                    maior[(n(dip), st)] = (dur_b, ant[0], ant[1], n(sip))
+                if a.buracos and dur_b > a.buracos:
+                    lista_buracos.append((dur_b, ant[0], ant[1], n(sip), n(dip), st))
+            ultimo[(n(dip), st)] = (ts - t0, n(sip))
             if d[0] and (ts - t0) - d[2] > d[5]:
                 d[5], d[6] = (ts - t0) - d[2], d[2]          # maior intervalo e onde comecou
             d[0] += 1
@@ -161,10 +169,15 @@ def main():
             dur = max(u - p, 1e-9)
             print(f"   {o:>4} -> {d:<4} {st:<7} {c:>5} pacotes  de {p:6.2f}s a {u:6.2f}s  "
                   f"(~{(c - 1) / dur:.1f}/s)  frames {mn}..{mx}  maior buraco {gap:.2f}s (a partir de {gap_em:.2f}s)")
+    if maior:
+        print("\n== Maior buraco por (destino, stream), de qualquer origem  (e a diferenca que o cliente ve num failover)")
+        for (d, st), (dur, ini, o1, o2) in sorted(maior.items()):
+            print(f"   {d:<4} {st:<7} {dur:5.2f}s  a partir de {ini:7.2f}s   origem {o1 + ' -> ' + o2 if o1 != o2 else o1}")
     if a.buracos:
         print(f"\n== Buracos de DATA maiores que {a.buracos}s: duracao, inicio, fluxo")
-        for dur, ini, o, d, st in sorted(lista_buracos, key=lambda x: x[1]):
-            print(f"   {dur:5.2f}s  a partir de {ini:7.2f}s   {o} -> {d}  {st}")
+        for dur, ini, o, o2, d, st in sorted(lista_buracos, key=lambda x: x[1]):
+            troca = f"{o} -> {o2}" if o != o2 else o
+            print(f"   {dur:5.2f}s  a partir de {ini:7.2f}s   {d:<4} {st:<7} origem {troca}")
         if not lista_buracos:
             print("   (nenhum)")
     lista = controlo if a.tudo else controlo[:a.max]
