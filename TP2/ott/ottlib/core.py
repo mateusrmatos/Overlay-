@@ -23,6 +23,8 @@ HELLO_RTO0, HELLO_RTO_MAX, HELLO_TRIES = 0.2, 4.0, 5
 CTRL_RTO0, CTRL_RTO_MAX, CTRL_TRIES = 0.3, 1.5, 4     # retransmissao de ACTIVATE/DEACTIVATE
 REJOIN_RTO0, REJOIN_RTO_MAX, REJOIN_TRIES = 0.5, 4.0, 6   # pedido ao bootstrapper numa morte catastrofica
 REJOIN_COOLDOWN = 20.0         # s: depois de pedir, so volta a pedir passado este tempo
+REJOIN_CONFIRM = 10.0          # s de silencio total antes de pedir ao bootstrapper: se o vizinho volta a dar sinal
+                               # (latencia, nao morte) nunca se contacta o bootstrapper
 
 HELLO_INTERVAL, HELLO_DEAD_AFTER = 1.0, 3.0
 RTT_ALPHA = 0.125
@@ -214,7 +216,7 @@ class Node:
                  metric="srtt", hysteresis=ROUTE_HYSTERESIS,
                  keepalive_dados=False, tick_interval=None, active_hello_interval=10.0,
                  refresh_interval=3.0, silence_factor=4.0, silence_min=0.5, silence_confirm=0.3,
-                 no_transit=False, rejoin=True):                          # <--- NOVO
+                 no_transit=False, rejoin=True, rejoin_confirm=REJOIN_CONFIRM):   # <--- NOVO
         self.name = name
         self.boot_addr = tuple(boot_addr)
         self.hello_interval, self.dead_after = hello_interval, dead_after
@@ -239,6 +241,8 @@ class Node:
         self.no_transit = bool(no_transit)                                # <--- NOVO
         self.rejoin = bool(rejoin)      # extra: morte catastrofica -> pede vizinhos novos ao bootstrapper
         self._rejoin_ultimo = None
+        self.rejoin_confirm = rejoin_confirm
+        self._isolado_desde = None      # instante do ultimo sinal de vida quando ficamos sem vizinhos vivos
         self.state = INIT
         self.vizinhos = {}        # nome -> Vizinho
         self.rotas = {}           # stream -> Rota (Tabela de Rotas)
@@ -929,9 +933,21 @@ class Node:
         """Morte catastrofica: este no ainda precisa de streams (tem interessados a jusante) mas ficou
         SEM NENHUM vizinho vivo, logo sem caminho possivel. E o unico momento, para alem do arranque, em
         que o bootstrapper volta a ser usado: pede-lhe vizinhos novos (uma vez; sem estado la)."""
-        if not self.rejoin or self.state != JOINED or any(v.alive for v in self.vizinhos.values()):
+        if any(v.alive for v in self.vizinhos.values()):
+            self._isolado_desde = None             # algum vizinho deu sinal: ja nao estamos isolados
+            return
+        if not self.rejoin or self.state != JOINED:
             return
         if not any((not r.local) and r.tem_jusante and r.origem is None for r in self.rotas.values()):
+            return
+        # Confirmacao: so e morte catastrofica se o silencio total durar rejoin_confirm segundos. Um salto de
+        # latencia calaria os vizinhos 3 s (dead_after) mas eles voltam: nao vale a pena incomodar o bootstrapper.
+        if self._isolado_desde is None:
+            self._isolado_desde = max((v.last_heard for v in self.vizinhos.values() if v.last_heard is not None),
+                                      default=now)
+            acts.append(Log(f"sem nenhum vizinho vivo: espero {self.rejoin_confirm:.0f} s de silencio total antes "
+                            f"de pedir ao bootstrapper (pode ser so latencia)"))
+        if now - self._isolado_desde < self.rejoin_confirm:
             return
         if any(p.kind == "REJOIN" for p in self.pending.values()):
             return

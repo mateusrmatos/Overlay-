@@ -104,7 +104,7 @@ class TestComportamento(unittest.TestCase):
         for c in ("C1", "C4", "C5"):
             self.assertLess(buraco_max(sem, c, 30.0), 0.5, c)     # nem notam
         com = corre({"S1": ["video1"]}, {c: ["video1"] for c in CLIENTES}, ate=80, kill="O7")
-        self.assertLess(buraco_max(com, "C2", 30.0), 5.0)         # morte catastrofica: REJOIN
+        self.assertLess(buraco_max(com, "C2", 30.0), core.REJOIN_CONFIRM + 3.0)   # morte catastrofica: REJOIN apos confirmacao
 
     def test_O2_e_ponto_unico_de_falha_do_S1_mas_nao_do_S2(self):
         s = corre({"S1": ["video1"], "S2": ["video3"]}, {"C1": ["video1"], "C4": ["video3"]}, ate=80, kill="O2")

@@ -36,12 +36,20 @@ def rejoins(s):
 
 
 class TestMorteCatastrofica(unittest.TestCase):
+    def test_so_pede_depois_de_confirmar_o_silencio(self):
+        """Morte real do O7: o C2 espera REJOIN_CONFIRM s de silencio total antes de ir ao bootstrapper."""
+        s = corre(kill="O7")
+        pedidos = [p[0] for p in rejoins(s) if p[1] == "C2"]
+        self.assertTrue(pedidos)
+        self.assertGreaterEqual(pedidos[0] - 40.0, core.REJOIN_CONFIRM - 0.5)
+        self.assertLess(pedidos[0] - 40.0, core.REJOIN_CONFIRM + 1.5)
+
     def test_clientes_isolados_recuperam(self):
         for morto, clientes in (("O7", ["C2"]), ("O5", ["C4", "C5"]), ("O6", ["C3"]), ("O3", ["C1"])):
             s = corre(kill=morto)
             for c in clientes:
                 with self.subTest(morto=morto, cliente=c):
-                    self.assertLess(buraco_max(s, c, 40.0), 5.0)
+                    self.assertLess(buraco_max(s, c, 40.0), core.REJOIN_CONFIRM + 3.0)   # 10 s de confirmacao + REJOIN
 
     def test_sem_o_extra_ficam_isolados(self):
         s = corre(kill="O7", rejoin=False)
