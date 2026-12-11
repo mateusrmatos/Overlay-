@@ -30,7 +30,16 @@ Notas para o texto:
 Resumo do contraste com o BASE: morte do O7/O5 no DENSO = 1.1-2.9 s e 0 contactos ao B; no BASE o cliente isolado espera ~10 s e contacta o B.
 Pior caso medido no DENSO: 2.93 s (video1 no C3, morte do O7), 1.82 s na morte dupla O2+O7.
 
-## Saida ordenada (BYE) — medido na SIMULACAO (a confirmar no CORE com o T20)
+## Saida ordenada (BYE) — CORE (T20, cenario denso, captura no C3)
+O7 sai com `quit` (BYE) aos ~15.3 s: o C3 passa de O7 para O6 sem perder nenhum pacote.
+| Stream | Ultimo DATA do O7 | Primeiro DATA do O6 | Frames | Buraco |
+|---|---|---|---|---|
+| video1 | 15.26 s | 15.36 s | 1445 -> 1446 | 0.10 s (= o intervalo normal entre pacotes) |
+| video4 | 15.26 s | 15.36 s | 1297 -> 1298 | 0.10 s |
+Mesmo no, mesmo cliente, por crash (Ctrl+C): video1 2.93 s e video4 1.12 s -> ~29x e ~11x menos corte. BYE enviado 2x a cada vizinho vivo (visto na captura).
+Nota: so a saida ORDENADA ganha; um crash continua a custar 1-3 s (nao ha aviso).
+
+## Saida ordenada (BYE) — previsao da SIMULACAO (o CORE foi ainda melhor: 0.1 s contra 0.4 s previstos)
 Mesmo no, mesmo instante: `quit` (BYE) contra Ctrl+C (crash). Pior buraco de qualquer cliente/stream.
 | No | DENSO crash | DENSO BYE | BASE crash | BASE BYE |
 |---|---|---|---|---|

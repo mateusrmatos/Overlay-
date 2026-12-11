@@ -93,6 +93,37 @@ class TestBye(unittest.TestCase):
         self.assertFalse([a for a in acts if isinstance(a, core.Log) and "avisou" in a.text])
 
 
+class TestSilencioDepoisDoBye(unittest.TestCase):
+    """Depois de se despedir, o no fica calado: um HELLO tardio faria o vizinho dar-no como vivo outra vez."""
+
+    def _no_com_vizinho(self):
+        n = core.Node("O7", ("10.0.20.21", 9000))
+        v = core.Vizinho("O6", ("10.0.22.20", 5000))
+        v.alive, v.last_heard = True, 1.0
+        n.vizinhos["O6"] = v
+        return n
+
+    def test_apos_despedir_os_temporizadores_nao_enviam_nada(self):
+        n = self._no_com_vizinho()
+        n.despedir(2.0)
+        for chave in (("tick",), ("advert",), ("data",), ("rtx", 1)):
+            enviados = [a for a in n.on_timer(2.1, chave) if isinstance(a, core.Send)]
+            self.assertEqual(enviados, [], chave)
+
+    def test_apos_despedir_nao_responde_a_ninguem(self):
+        n = self._no_com_vizinho()
+        n.despedir(2.0)
+        hello = wire.enc_name_msg(wire.T_HELLO, 9, "O6")
+        enviados = [a for a in n.on_packet(2.1, ("10.0.22.20", 5000), hello) if isinstance(a, core.Send)]
+        self.assertEqual(enviados, [])                         # nem o ACK
+
+    def test_antes_de_despedir_continua_normal(self):
+        n = self._no_com_vizinho()
+        hello = wire.enc_name_msg(wire.T_HELLO, 9, "O6")
+        enviados = [a for a in n.on_packet(2.1, ("10.0.22.20", 5000), hello) if isinstance(a, core.Send)]
+        self.assertTrue(enviados)                              # responde com ACK
+
+
 class TestByeEIsolamento(unittest.TestCase):
     """No cenario base o C2 so tem o O7: quando este sai de proposito, o C2 pede vizinhos logo."""
 

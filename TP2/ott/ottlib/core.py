@@ -248,6 +248,7 @@ class Node:
         self._rejoin_ultimo = None
         self.rejoin_confirm = rejoin_confirm
         self._isolado_desde = None      # instante do ultimo sinal de vida quando ficamos sem vizinhos vivos
+        self.saindo = False             # True depois do BYE: o no fica calado ate o processo terminar
         self.state = INIT
         self.vizinhos = {}        # nome -> Vizinho
         self.rotas = {}           # stream -> Rota (Tabela de Rotas)
@@ -334,6 +335,8 @@ class Node:
 
     def on_packet(self, now, src, data):
         acts = []
+        if self.saindo:
+            return acts
         try:
             tipo, mid, payload = wire.decode(data)
             handler = {
@@ -356,6 +359,8 @@ class Node:
 
     def on_timer(self, now, key):
         acts = []
+        if self.saindo:
+            return acts
         if key[0] == "rtx":
             self._on_rtx(acts, key[1])
         elif key[0] == "tick":
@@ -934,6 +939,7 @@ class Node:
         logo em vez de esperarem os 3 s de silencio. UDP: cada BYE vai duas vezes (se ambos se perderem, a
         deteção normal por silencio trata do resto). Ctrl+C NAO passa por aqui: continua a ser uma 'morte'."""
         acts = [Log("a sair de proposito: aviso os vizinhos (BYE)")]
+        self.saindo = True        # a partir daqui nada sai deste no (nem HELLO nem ACK): senao o vizinho dava-o como vivo
         for v in self.vizinhos.values():
             if v.alive:
                 for _ in range(2):
