@@ -23,6 +23,8 @@ T6  Latencia:          ./netem.sh O7 500   (e 1000)   -> NINGUEM pode ser dado c
 T7  Sem oscilacao:     com 500 ms em O7, as rotas nao mudam em loop (contar linhas "failover" nos terminais)
 T8  Video real:        MODO=video ./lancar.sh S1 (e S2, O*, C*) ; ./video.sh emitir S1 ; ./video.sh ver video2
                        (MODO=video tem de ser usado em TODOS os S* e C*; os C* abrem um player por stream)
+T10 Perda (netem):     no O7: ./netem.sh O6 perda 20  -> O6 muda video1 de O7 para O5 uma so vez (custo O7 sobe, sem CAIU); ./netem.sh O6 limpar -> volta ao O7 (~20 s depois, uma so vez)
+T11 Buraco negro:      no O7: ./netem.sh O6 perda 100 -> suspeita 0.9 s, failover ~1.2 s (ADVERT novo do O5), CAIU 3.2 s; video congela ~1 s; limpar -> O7 volta a vizinho e a origem
 T9  Wireshark:         captura numa ligacao do O5: ver HELLO/ACK, ADVERT, ACTIVATE e DATA (UDP, porta 5000)
 
 ## 3. O que o professor quer ver (do que nos disse)
