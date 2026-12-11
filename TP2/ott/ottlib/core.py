@@ -892,6 +892,7 @@ class Node:
     def _vizinho_caiu(self, acts, now, v):
         acts.append(Log(f"vizinho {v.name} CAIU (sem sinal ha {now - v.last_heard:.1f}s)"))
         v.alive = False
+        v.suspeito = False        # ja nao e "suspeito": e CAIDO (evita "nao tinha caido" quando regressar)
         v.rtt = v.srtt = v.min_rtt = None
         v.loss = 0.0
         v.last_data = v.gap = None

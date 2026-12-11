@@ -43,6 +43,13 @@ class TestPerdaAposRegresso(unittest.TestCase):
         pior = max(l for _, l in amostras)
         self.assertLess(pior, 0.02, f"perda espuria depois do regresso: {pior:.3f}")
 
+    def test_regresso_de_vizinho_caido_nao_diz_que_nao_tinha_caido(self):
+        s, _ = corre()
+        for c in ("C4", "C5"):                       # suspeitaram do O5 e depois deram-no como caido
+            textos = [t for (_, dono, t) in s.logs if dono == c]
+            self.assertTrue(any("O5 CAIU" in t for t in textos))
+            self.assertFalse(any("nao tinha caido" in t for t in textos), f"{c}: mensagem contraditoria apos CAIU")
+
     def test_vizinho_saudavel_sem_perda(self):
         t = topo()
         t.nodes["S1"]["streams"] = ["video1"]
