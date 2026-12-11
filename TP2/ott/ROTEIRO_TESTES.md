@@ -28,6 +28,9 @@ T11 Buraco negro:      no O7: ./netem.sh O6 perda 100 -> suspeita 0.9 s, failove
 T12 Falhas multiplas:  matar O7 e 2 s depois O5 -> C2 (REJOIN->O2), C4/C5 (REJOIN->O3 e O6) recuperam; C1 perde video3 e C3 perde video1 (particao real, clientes sao no_transit); relancar O7/O5 -> tudo volta, sem vaivem
 T13 Dois servidores:   matar S1 e S2 -> rotas sem origem, ~7 s de rotas fantasma que expiram sozinhas, rede em silencio ~16 s; relancar S2 e S1 -> streams voltam (seq novo aceite)
 T14 Reinicios do O5:   3 ciclos de matar/relancar O5 -> custos 0.5-1.4 ms sem perda espuria, todas as streams chegam
+T15 Failover medido:   captura no C3 (tcpdump) + 3 mortes do O7: buracos de video1 = 1.72, 1.52, 2.02 s (media 1.75 s); video4 (via S2) sem buraco.
+                       Imediato (alternativa viavel): 0.9 s. Cadeia O5/O6 a dependerem do O7: 1.5-2.0 s (limitado pelo periodo do ADVERT, 2 s). Baseline sem extra: ~3.2 s.
+                       Defeito encontrado e corrigido: ciclo O5<->O6 no failover (buraco ate ~10 s) -> DUAL com distancia viavel (FD) em vez do custo atual.
 T9  Wireshark:         captura no C3 (so tem o vizinho O6): numa shell extra  tcpdump -i any -n -w /home/core/captura_C3.pcap udp port 5000 ;
                        relancar o C3 a meio; depois  python3 pcap_resumo.py /home/core/captura_C3.pcap --topology cenarios/fig1.json [--tudo]
                        (le o .pcap e descodifica HELLO/ACK, ADVERT, ACTIVATE, DATA; ACK diz a que mensagem responde; mostra o maior buraco de DATA)
