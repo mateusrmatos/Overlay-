@@ -106,6 +106,8 @@ def main():
     ap.add_argument("--porta", type=int, default=5000, help="porta UDP do overlay (omissao 5000)")
     ap.add_argument("--max", type=int, default=40, help="quantos pacotes de controlo listar (omissao 40)")
     ap.add_argument("--tudo", action="store_true", help="listar todos os pacotes de controlo")
+    ap.add_argument("--buracos", type=float, default=0.0, metavar="S",
+                    help="lista todos os intervalos entre DATA maiores que S segundos (ex.: 0.3)")
     a = ap.parse_args()
     nome = nomes_da_topologia(a.topology)
     n = lambda ip: nome.get(ip, ip)           # noqa: E731
@@ -114,6 +116,7 @@ def main():
     pendentes = {}                             # (quem_enviou, msg_id) -> tipo   (para dizer a que o ACK responde)
     data = {}                                  # (origem, stream) -> [n, primeiro_t, ultimo_t, min_frame, max_frame]
     controlo = []
+    lista_buracos = []
     t0 = None
     for ts, link, dados in le_pcap(a.pcap):
         u = udp_de(link, dados)
@@ -133,6 +136,8 @@ def main():
         if tipo == wire.T_DATA:
             st, fs, _ = wire.dec_data(corpo)
             d = data.setdefault((n(sip), n(dip), st), [0, ts - t0, ts - t0, fs, fs, 0.0, 0.0])
+            if a.buracos and d[0] and (ts - t0) - d[2] > a.buracos:
+                lista_buracos.append(((ts - t0) - d[2], d[2], n(sip), n(dip), st))
             if d[0] and (ts - t0) - d[2] > d[5]:
                 d[5], d[6] = (ts - t0) - d[2], d[2]          # maior intervalo e onde comecou
             d[0] += 1
@@ -156,6 +161,12 @@ def main():
             dur = max(u - p, 1e-9)
             print(f"   {o:>4} -> {d:<4} {st:<7} {c:>5} pacotes  de {p:6.2f}s a {u:6.2f}s  "
                   f"(~{(c - 1) / dur:.1f}/s)  frames {mn}..{mx}  maior buraco {gap:.2f}s (a partir de {gap_em:.2f}s)")
+    if a.buracos:
+        print(f"\n== Buracos de DATA maiores que {a.buracos}s: duracao, inicio, fluxo")
+        for dur, ini, o, d, st in sorted(lista_buracos, key=lambda x: x[1]):
+            print(f"   {dur:5.2f}s  a partir de {ini:7.2f}s   {o} -> {d}  {st}")
+        if not lista_buracos:
+            print("   (nenhum)")
     lista = controlo if a.tudo else controlo[:a.max]
     print(f"\n== Controlo ({len(lista)} de {len(controlo)}):   tempo  origem -> destino   tipo  #msg_id  detalhe")
     for t, o, d, nt, mid, extra in lista:
