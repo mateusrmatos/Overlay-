@@ -24,6 +24,7 @@ CTRL_RTO0, CTRL_RTO_MAX, CTRL_TRIES = 0.3, 1.5, 4     # retransmissao de ACTIVAT
 REJOIN_RTO0, REJOIN_RTO_MAX, REJOIN_TRIES = 0.5, 4.0, 6   # pedido ao bootstrapper numa morte catastrofica
 REJOIN_COOLDOWN = 20.0         # s: depois de pedir, so volta a pedir passado este tempo
 REJOIN_CONFIRM = 10.0          # s de silencio total antes de pedir ao bootstrapper: se o vizinho volta a dar sinal
+MAX_PAYLOAD = 1400   # bytes de media por pacote DATA: com os cabecalhos (~30 B) cabe nos 1500 B de MTU, sem fragmentacao IP
                                # (latencia, nao morte) nunca se contacta o bootstrapper
 
 HELLO_INTERVAL, HELLO_DEAD_AFTER = 1.0, 3.0
@@ -135,7 +136,7 @@ class Rota:
     __slots__ = (
         "stream", "_server", "origem", "_custo", "fd", "seq", "last_updated",
         "destinos", "alternativas", "seq_por_srv", "local", "consumo_local",
-        "frames_enviadas", "frames_recebidas", "ultima_frame", "visto", "suspeita_de",
+        "frames_enviadas", "descartadas_tamanho", "frames_recebidas", "ultima_frame", "visto", "suspeita_de",
     )
 
     def __init__(self, stream, server, origem, custo, seq, now=0.0, local=False):
@@ -154,6 +155,7 @@ class Rota:
         self.local = local
         self.consumo_local = False
         self.frames_enviadas = 0
+        self.descartadas_tamanho = 0
         self.frames_recebidas = 0
         self.ultima_frame = None
         self.visto = {}           # destino -> instante do ultimo ACTIVATE (soft state)
@@ -533,6 +535,8 @@ class Node:
 
     def _enviar_rotas_conhecidas_a(self, acts, v):
         """Quando um vizinho fica vivo, envia-lhe imediatamente as rotas validas conhecidas."""
+        if self.no_transit:                       # cliente (ponta): nunca anuncia rotas, nem a vizinhos novos
+            return
         for r in self.rotas.values():
             if not r.tem_montante or r.custo == float("inf") or v.name == r.origem or v.name == r.server:
                 continue
@@ -558,6 +562,12 @@ class Node:
         Devolve True se enviou/entregou, ou False se a rota estiver inativa."""
         r = self.rotas.get(stream)
         if r is None or not r.local or not r.ativa:
+            return False
+        if payload is not None and len(payload) > MAX_PAYLOAD:
+            r.descartadas_tamanho += 1
+            if r.descartadas_tamanho == 1:
+                acts.append(Log(f"DATA [{stream}]: datagrama de {len(payload)} B > {MAX_PAYLOAD} B descartado "
+                                f"(o IP fragmentaria-o); use 'ffmpeg ... ?pkt_size=1316'"))
             return False
         r.frames_enviadas += 1
         frame_seq = r.frames_enviadas

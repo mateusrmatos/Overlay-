@@ -28,7 +28,7 @@ watch_args() {   # streams que o cliente quer
   done
 }
 case "$N" in
-  B)  CMD="python3 $D/ott.py bootstrap --topology $D/cenarios/fig1.json" ;;
+  B)  CMD="python3 $D/ott.py bootstrap --topology $D/cenarios/${TOPO:-fig1}.json" ;;
   S1) CMD="python3 $D/ott.py node --name S1 --boot $BOOT --keepalive $(serve_args video1 video2)" ;;
   S2) CMD="python3 $D/ott.py node --name S2 --boot $BOOT --keepalive $(serve_args video3 video4)" ;;
   C1) CMD="python3 $D/ott.py node --name C1 --boot $BOOT --keepalive --no-transit $(watch_args video1 video3)" ;;
