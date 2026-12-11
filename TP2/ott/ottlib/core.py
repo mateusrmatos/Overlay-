@@ -131,16 +131,17 @@ class Rota:
     """Entrada na tabela de encaminhamento para um fluxo (stream).
     Mantem a rota principal (origem, custo), caminhos alternativos e contadores de dados."""
     __slots__ = (
-        "stream", "server", "origem", "custo", "seq", "last_updated",
+        "stream", "_server", "origem", "_custo", "fd", "seq", "last_updated",
         "destinos", "alternativas", "seq_por_srv", "local", "consumo_local",
         "frames_enviadas", "frames_recebidas", "ultima_frame", "visto", "suspeita_de",
     )
 
     def __init__(self, stream, server, origem, custo, seq, now=0.0, local=False):
         self.stream = stream
-        self.server = server
+        self._custo = custo
+        self.fd = custo           # distancia viavel (DUAL): o menor custo que a rota teve; so desce
+        self._server = server
         self.origem = origem
-        self.custo = custo
         self.seq = seq
         self.last_updated = now
         self.destinos = set()
@@ -155,6 +156,26 @@ class Rota:
         self.ultima_frame = None
         self.visto = {}           # destino -> instante do ultimo ACTIVATE (soft state)
         self.suspeita_de = None   # origem atual sob suspeita (mantida: sem alternativa viavel)
+
+    @property
+    def custo(self):
+        return self._custo
+
+    @custo.setter
+    def custo(self, v):
+        # FD so desce enquanto a rota existe; recomeca quando a rota se perde (custo infinito)
+        self._custo = v
+        self.fd = float("inf") if v == float("inf") else min(self.fd, v)
+
+    @property
+    def server(self):
+        return self._server
+
+    @server.setter
+    def server(self, v):
+        if v != getattr(self, "_server", None):
+            self.fd = self._custo        # outra arvore (outro servidor): a distancia viavel recomeca
+        self._server = v
 
     @property
     def origem_suspeita(self):
@@ -1221,7 +1242,9 @@ class Node:
     def _failover_rota(self, acts, r, perdida, now, motivo="", manter_sem_alternativa=False):
         """A origem `perdida` de r deixou de servir: muda para uma alternativa VIAVEL ou fica sem origem."""
         tinha_jusante = r.tem_jusante
-        dist_viavel = r.custo      # custo que tinha pela origem perdida
+        # distancia viavel (DUAL): so vale um vizinho cuja distancia anunciada seja MENOR do que o menor custo que
+        # esta rota ja teve; com o custo atual (ruidoso) dois nos podiam escolher-se um ao outro (ciclo)
+        dist_viavel = min(r.fd, r.custo)
         validas = {}
         for v, (c, s, srv) in r.alternativas.items():
             if v not in self.vizinhos or not self.vizinhos[v].alive or c == float("inf"):
