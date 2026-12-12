@@ -62,7 +62,7 @@ T21 Cenario 1 (guiao): servidor - intermedio - 2 clientes. No B:  TOPO=cenario1_
 T22 Cenario 2 (guiao): servidor - central(O2) - superior(O3)/inferior(O7) ligados entre si - C2(no O3) e C1(no O7). TOPO=cenario2_core ./lancar.sh B --trace ; arrancar S1, O2, O3, O7, C1 (SO_S1=1), C2 (6 nos).
                        Caminho alternativo: no O2 (2.a shell)  ./netem.sh O7 perda 100  (buraco negro O2->O7) -> o O7 passa a receber pelo O3 (O2-O3-O7); C1 corta ~1-3 s e continua; sem REJOIN no B.  ./netem.sh O7 limpar -> volta ao caminho direto.
 T23 Sem clientes:      arrancar so B, S1, S2 e os intermedios (nenhum cliente): "rotas" mostra as rotas INATIVAS em todos os nos; tcpdump num intermedio -> so ADVERT/HELLO, zero DATA e zero ACTIVATE. (Guiao: "nao havendo clientes, as rotas existem mas estao inativas, nao havendo trafego".)
-T24 Video de ficheiro: FICHEIROS=1 MODO=video ./lancar.sh S1 ; FICHEIROS=1 ./video.sh emitir S1  (le TP2/video1.mp4 e video2.mp4 em ciclo; datagramas de 1316 B) ; ./video.sh ver video1 num cliente.
+T24 Video de ficheiro: FICHEIROS=1 MODO=video ./lancar.sh S1 ; FICHEIROS=1 ./video.sh emitir S1  (le TP2/v1_hd.ts e v2_hd.ts em ciclo, so reenvia sem descodificar; datagramas de 1316 B; os .mp4 so se nao houver .ts) ; ./video.sh ver video1 num cliente.
                        (Guiao Etapa 4: "servidor capaz de ler o video de um ficheiro e envia-lo em pacotes numerados".)
 T9  Wireshark:         captura no C3 (so tem o vizinho O6): numa shell extra  tcpdump -i any -n -w /home/core/captura_C3.pcap udp port 5000 ;
                        relancar o C3 a meio; depois  python3 pcap_resumo.py /home/core/captura_C3.pcap --topology cenarios/fig1.json [--tudo]
