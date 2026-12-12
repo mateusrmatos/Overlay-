@@ -59,3 +59,15 @@ Ideia a transmitir: uma escada em que cada degrau so atua se o anterior nao cheg
 - Estrategia 2 de streaming (FFmpeg/MPEG-TS) em vez do movie.Mjpeg: pergunta enviada; plano B = fragmentacao + modo Mjpeg (~2 h).
 - Um crash custa 1-4 s (so a saida anunciada e instantanea); com 5% de perda a metrica nao muda; timeout de morte fixo (3 s); DATA so tem n.o de sequencia (sem relogio);
   sem o B a rede ja a correr continua mas nos novos nao entram; folhas da Figura 1 tem 1 vizinho (o denso cobre o N>=2).
+
+## E. REGRA DE CONHECIMENTO (ninguem sabe a arvore) -- a escrever com destaque no relatorio
+O que cada parte SABE (e nada mais):
+- No: os seus vizinhos diretos (nome, IP, porta; custo medido com HELLO/ACK); por stream, UM pai (origem = proximo salto), os seus filhos (destinos)
+  e as alternativas (so vizinhos diretos); o custo acumulado do ADVERT e um numero (soma), nao um caminho. Nunca ve caminhos, nem nos de transito, nem a arvore.
+- Mensagens: ADVERT = stream, servidor, seq, custo; ACTIVATE/DEACTIVATE = stream; DATA = stream, seq, payload; HELLO/BYE/REGISTER = nome; ACK = 4 bytes. Nenhuma leva caminhos.
+- Bootstrapper: le UMA tabela estatica "nome -> vizinhos" (o guiao permite-o: ficheiro de configuracao do overlay). Nao guarda NADA do que recebe, nao sabe
+  rotas, streams, clientes ativos nem a arvore. Depois do arranque so recebe REJOIN (nome do no isolado + nomes dos vizinhos mortos) e responde com vizinhos da tabela estatica.
+  Guarda em tempo de execucao: um no que contacte o B depois do arranque com outra coisa que nao REJOIN levanta erro.
+- `ott.py arvore` / `rotas`: ferramenta de OBSERVACAO externa (outro processo, outra porta: overlay+100, pergunta "STATUS" a cada no e desenha). Nenhum no a recebe, o
+  protocolo nao tem mensagem STATUS, o core.py nem importa o modulo. `--sem-estado` desliga-a sem mudar nada na rede.
+Prova automatica: tests/test_separacao_conhecimento.py (T25).

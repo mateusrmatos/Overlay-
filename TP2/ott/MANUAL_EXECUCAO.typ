@@ -47,7 +47,7 @@ Este manual explica, passo a passo, *como pôr tudo a funcionar* no CORE: prepar
   [`cenarios/`], [Tabelas do bootstrapper (`fig1.json`, `fig1_denso.json`, `cenario1_core.json`, `cenario2_core.json`), o XML do CORE e os ficheiros de arestas do _overlay_.],
   [`pcap_resumo.py`], [Lê uma captura `.pcap` e descodifica o nosso protocolo (sem Wireshark).],
   [`medir.py`, `experiencias.py`], [Medições reprodutíveis na simulação (convergência, _failover_, experiências A/B).],
-  [`tests/`], [115 testes automáticos (simulação).],
+  [`tests/`], [133 testes automáticos (simulação).],
   [`ROTEIRO_TESTES.md`, `RESULTADOS_CORE.md`, `RESULTADOS_AB.md`, `EXTRAS.md`], [Roteiro de testes T1–T24, resultados medidos, experiências A/B e inventário de extras.],
 )
 
@@ -59,7 +59,7 @@ Na VM do CORE, num terminal _normal_ (não de um nó), como utilizador `core`:
 cd /home/core/Overlay-/TP2/ott
 git fetch && git checkout miguel-extras && git pull
 chmod +x lancar.sh video.sh netem.sh          # só se der "permissão negada"
-python3 -m unittest discover -s tests         # deve acabar em "OK" (115 testes)
+python3 -m unittest discover -s tests         # deve acabar em "OK" (133 testes)
 ```
 
 #atencao[Depois de qualquer `git pull` que mude `ottlib/` ou `ott.py`, é preciso *reiniciar todos os nós*. As correções estão do lado dos nós, não só do bootstrapper.]
@@ -127,7 +127,7 @@ O nome do nó decide o papel (`B` bootstrapper, `S*` servidor, `O*` intermédio,
 
 == Ver o estado
 
-De qualquer terminal (usa a porta de estado dos nós, por isso os nós têm de estar a correr):
+De qualquer terminal (usa a porta de estado dos nós, por isso os nós têm de estar a correr). *O `arvore` é só uma ferramenta de visualização externa:* corre noutro processo, pergunta a cada nó o *seu* estado local (pai, filhos, alternativas) numa porta própria (overlay + 100) e desenha a árvore. Nenhum nó a recebe, o protocolo não tem nenhuma mensagem para isso e nada no sistema a usa; `--sem-estado` desliga-a sem alterar a rede (prova: `tests/test_separacao_conhecimento.py`).
 
 ```bash
 python3 ott.py arvore --topology cenarios/fig1.json               # árvore ativa de cada stream
@@ -335,7 +335,7 @@ Exemplo da saída de `medir.py` (valores reais, Figura 1): 71,1 pacotes/s no tot
 == Testes automáticos
 
 ```bash
-python3 -m unittest discover -s tests          # 115 testes, ~ segundos
+python3 -m unittest discover -s tests          # 133 testes, ~ 25 s
 python3 -m unittest tests.test_bye -v          # só os do BYE
 ```
 
