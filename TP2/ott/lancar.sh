@@ -9,7 +9,8 @@
 # MODO=teste (por omissao): os servidores geram pacotes de teste; os clientes escrevem "DATA [..]" no terminal.
 # MODO=video: ingestao FFmpeg (video.sh emitir) e player (video.sh ver). Portas por stream:
 #   ingestao videoN -> 888N      player videoN -> 999N     (ex.: video2 -> 8882 / 9992)
-# Variaveis: D (pasta do ott), BOOT (IP:porta do bootstrapper), DRY=1 (so mostra o comando).
+# Variaveis: D (pasta do ott), BOOT (IP:porta do bootstrapper), DRY=1 (so mostra o comando),
+#   TOPO=fig1_denso|cenario1_core|cenario2_core (so no B; omissao fig1), SO_S1=1 (cenarios 1 e 2: so ha o S1, C1 pede so video1).
 D=${D:-/home/core/Overlay-/TP2/ott}
 BOOT=${BOOT:-10.0.20.21:9000}
 MODO=${MODO:-teste}
@@ -31,7 +32,7 @@ case "$N" in
   B)  CMD="python3 $D/ott.py bootstrap --topology $D/cenarios/${TOPO:-fig1}.json" ;;
   S1) CMD="python3 $D/ott.py node --name S1 --boot $BOOT --keepalive $(serve_args video1 video2)" ;;
   S2) CMD="python3 $D/ott.py node --name S2 --boot $BOOT --keepalive $(serve_args video3 video4)" ;;
-  C1) CMD="python3 $D/ott.py node --name C1 --boot $BOOT --keepalive --no-transit $(watch_args video1 video3)" ;;
+  C1) CMD="python3 $D/ott.py node --name C1 --boot $BOOT --keepalive --no-transit $(watch_args video1 $([ -z "$SO_S1" ] && echo video3))" ;;
   C2) CMD="python3 $D/ott.py node --name C2 --boot $BOOT --keepalive --no-transit $(watch_args video1 video2)" ;;
   C3) CMD="python3 $D/ott.py node --name C3 --boot $BOOT --keepalive --no-transit $(watch_args video1 video4)" ;;
   C4) CMD="python3 $D/ott.py node --name C4 --boot $BOOT --keepalive --no-transit $(watch_args video2 video3)" ;;

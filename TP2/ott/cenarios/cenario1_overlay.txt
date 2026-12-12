@@ -1,0 +1,4 @@
+# Cenario 1 do guiao: servidor, no intermedio, 2 clientes (4 nos) - sobre o underlay do CORE da Figura 1
+S1-O2
+O2-C1
+O2-C2

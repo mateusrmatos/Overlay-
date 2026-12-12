@@ -83,7 +83,7 @@ def _caminho(viz, tipo, base_ms, a, b):
     return dist[b], 1.0 - ok, nos[::-1]
 
 
-def importar(xml_path, arestas, base_ms=1.0, porta=5000, boot_nome="B", boot_porta=9000):
+def importar(xml_path, arestas, base_ms=1.0, porta=5000, boot_nome="B", boot_porta=9000, so_usados=False):
     tipo, ips, viz = _le_xml(xml_path)
     hosts = [n for n, t in tipo.items() if t in HOSTS]
     for h in hosts:
@@ -102,7 +102,10 @@ def importar(xml_path, arestas, base_ms=1.0, porta=5000, boot_nome="B", boot_por
         links.append({"a": a, "b": b, "a_addr": ip[a], "b_addr": ip[b],
                       "delay_ms": round(atraso, 3), "loss": round(perda, 4), "via": via})
     sem_vizinhos = [n for n in nos if not any(n in (l["a"], l["b"]) for l in links)]
-    if sem_vizinhos:
+    if sem_vizinhos and so_usados:
+        # cenarios pequenos (1 e 2 do guiao) sobre o mesmo underlay: os hosts que nao usamos nao correm
+        nos = {n: v for n, v in nos.items() if n not in sem_vizinhos}
+    elif sem_vizinhos:
         raise ValueError(f"nos overlay sem nenhuma aresta: {sem_vizinhos}")
     return {"overlay_port": porta, "boot": {"addr": ip[boot_nome], "port": boot_porta},
             "nodes": nos, "links": links}

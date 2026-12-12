@@ -550,7 +550,7 @@ def cmd_sim(a):
 
 def cmd_importar_core(a):
     from ottlib.importar import importar, le_arestas
-    d = importar(a.xml, le_arestas(a.overlay), base_ms=a.base_ms)
+    d = importar(a.xml, le_arestas(a.overlay), base_ms=a.base_ms, so_usados=a.so_usados)
     with open(a.out, "w", encoding="utf-8") as f:
         json.dump(d, f, indent=2)
     print(f"{a.out}: {len(d['nodes'])} nos overlay, {len(d['links'])} ligacoes, "
@@ -639,6 +639,8 @@ def main():
     i.add_argument("--xml", required=True)
     i.add_argument("--overlay", required=True, help="ficheiro de arestas do overlay (A-B por linha)")
     i.add_argument("--out", required=True)
+    i.add_argument("--so-usados", action="store_true",
+                   help="cenarios pequenos: os hosts do underlay sem arestas no overlay simplesmente nao correm")
     i.add_argument("--base-ms", type=float, default=1.0,
                    help="atraso assumido por ligacao do underlay sem netem (ms)")
     i.set_defaults(fn=cmd_importar_core)
