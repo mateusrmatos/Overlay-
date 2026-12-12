@@ -57,3 +57,10 @@ Com BYE o vizinho reencaminha em milissegundos (nao espera os 3 s) e, se ficar i
 | Cenario 2 (S1-O2-{O3,O7}, O3-O7, C2 no O3, C1 no O7): arvore | O2 central: O3 serve C2, O7 serve C1; ligacao O3-O7 de reserva (O7 recebe direto do O2) |
 | Cenario 2: corte O2->O7 (netem perda 100%) | O7 passa a receber pelo O3 (caminho alternativo); C1 sem video **2.52 s**; C2 e video2 nao afetados; B sem REJOIN: _confirmar_ |
 | Cenario 2: fim do corte | O7 volta ao O2; sem buraco na troca (so 1 buraco em 107 s de captura) |
+
+## Sem clientes e video de ficheiro (T23, T24)
+| Experiencia | Resultado |
+|---|---|
+| T23 Sem clientes (cenario 2, so B, S1, O2, O3, O7) | todas as rotas INATIVAS com destinos=[]; captura no O3 (40 pacotes): so datagramas de 4 B (ACK), 7 B (HELLO) e 20 B (ADVERT); **0 DATA e 0 ACTIVATE** (guiao: "nao havendo clientes... nao havendo trafego") |
+| T24 Video de ficheiros (cenario 1) | S1 le v1_hd.ts e v2_hd.ts (MPEG-2 640x360, em ciclo, so reenvia, `-c copy`, pacotes de 1316 B); 3 janelas de ffplay com imagem: C1 video1, C2 video1, C2 video2 |
+Licao: descodificar video2.mp4 (H.264 720p) na VM ARM do CORE bloqueou o ffmpeg (93% CPU, 1 frame em minutos); reenviar ficheiros ja em MPEG-TS evita descodificar. Os .mp4 ficam como alternativa (conversao) para maquinas mais rapidas.
