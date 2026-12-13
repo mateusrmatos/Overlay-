@@ -14,7 +14,7 @@ Pontos unicos de falha no BASE (um so vizinho): C2-O7, C4/C5-O5, C3-O6, C1-O3, S
 
 ## 0. Preparar (uma vez)
 Na VM do CORE:  cd /home/core/Overlay-/TP2/ott && git fetch && git checkout miguel-extras && git pull
-(ou copiar a pasta TP2/ott do Mac). Correr os testes da simulacao:  python3 -m unittest discover -s tests  (133 OK).
+(ou copiar a pasta TP2/ott do Mac). Correr os testes da simulacao:  python3 -m unittest discover -s tests  (165 OK).
 IMPORTANTE: depois de um git pull, reiniciar TODOS os nos (as correcoes sao do lado dos nos, nao so do B).
 
 ## 1. Arrancar (um terminal por no; o CORE abre-os com duplo clique)
@@ -65,6 +65,15 @@ T23 Sem clientes:      arrancar so B, S1, S2 e os intermedios (nenhum cliente): 
 T24 Video de ficheiro: FICHEIROS=1 MODO=video ./lancar.sh S1 ; FICHEIROS=1 ./video.sh emitir S1  (le TP2/v1_hd.ts e v2_hd.ts em ciclo, so reenvia sem descodificar; datagramas de 1316 B; os .mp4 so se nao houver .ts) ; ./video.sh ver video1 num cliente.
                        (Guiao Etapa 4: "servidor capaz de ler o video de um ficheiro e envia-lo em pacotes numerados".)
 T25 Regra de conhecimento (auditoria): python3 -m unittest tests.test_separacao_conhecimento -v  (18 testes). Prova que nenhum no nem o bootstrapper conhece/usa a arvore de distribuicao: core.py so importa collections e wire; `node` nao aceita --topology; nenhuma mensagem leva caminhos (descodificar e recodificar da os mesmos bytes); o B nao guarda nada e depois do arranque so recebe REJOIN; estado()/arvore so leem e nao mudam o comportamento da rede.
+T26 CENARIO DENSO3 (todos os nos >= 3 vizinhos): matar B e relancar com  TOPO=fig1_denso3 ./lancar.sh B --trace ; reiniciar TODOS os nos (S1 S2 O2 O3 O5 O6 O7 C1..C5); python3 ott.py arvore --topology cenarios/fig1_denso3.json ;
+                       em cada no, `vizinhos` deve listar >= 3 vizinhos. Mortes (Ctrl+C), captura no cliente afetado (pcap_resumo --buracos 1.5) e contar linhas "REJOIN" no B (tem de ser 0):
+                       esperado (sim, buraco maximo): O7 ~1,0 s | O5 ~2,3 s | O2 ~1,1 s | O3 ~0,1 s | O2 e 2 s depois O7 ~1,1 s  (no denso eram 4,4 / 4,4 / 2,4 / 1,0 / 4,6 s).
+                       Custo (trade-off): mais HELLO por segundo (sim: 14,8 -> 30,6 na rede). Sim: python3 -m unittest tests.test_fig1_denso3 -v
+T27 Ciclos:            python3 -m unittest tests.test_ciclos -v   (simulacao). Triangulo S1-X-Y-Z: matar o X -> Y vai ao S1 e Z por Y, sem ciclo (de 0,1 em 0,1 s ninguem se escolhe mutuamente); no denso3 nenhuma morte cria ciclo na arvore.
+                       No CORE (denso3): apos cada morte, `arvore` (logo e 10 s depois) tem de mostrar cada stream como ARVORE (cada cliente uma so vez, ninguem pendurado em si proprio).
+T28 Comando stats:     num CLIENTE (ex. C3): escrever  stats reset  ; noutro terminal matar o O7 (Ctrl+C) ; depois de o video voltar escrever  stats  ->
+                       "maior intervalo" ~ o buraco (comparar com pcap_resumo --buracos), "duplicados=0", "perdidos" = so os do buraco. Repetir com  quit  no O7: maior intervalo ~0,1 s.
+                       (So visualizacao: os nos nao reagem ao stats; `stats` so existe/mostra algo em clientes.)
 T9  Wireshark:         captura no C3 (so tem o vizinho O6): numa shell extra  tcpdump -i any -n -w /home/core/captura_C3.pcap udp port 5000 ;
                        relancar o C3 a meio; depois  python3 pcap_resumo.py /home/core/captura_C3.pcap --topology cenarios/fig1.json [--tudo]
                        (le o .pcap e descodifica HELLO/ACK, ADVERT, ACTIVATE, DATA; ACK diz a que mensagem responde; mostra o maior buraco de DATA)
@@ -83,4 +92,4 @@ Numeros prontos da simulacao: recuperacao ~1 s com extra vs ~3-4 s sem; HELLO+AC
 failover so reencaminha, a morte so ao fim de 3 s; REJOIN 10.0-10.2 s apos a morte catastrofica.
 Bootstrapper: BASE = 0 contactos sem falhas e so 1-2 quando um cliente perde o unico vizinho; DENSO = 0 em qualquer morte simples ou dupla (O2+O7).
 Copia unica no servidor: 10 pacotes/s com 1 ou 5 clientes; arvore de 10 ligacoes vs 18 em unicast (-44%).
-Testes: 133 na simulacao (ciclo O5<->O6, perdas espurias, latencia subita, cenario denso, no-transit, copia unica, tamanho do datagrama).
+Testes: 165 na simulacao (ciclo O5<->O6, perdas espurias, latencia subita, cenario denso, no-transit, copia unica, tamanho do datagrama).

@@ -211,6 +211,66 @@ class Rota:
                 f"custo={c_str}, destinos=[{dst_str}], estado={est})")
 
 
+class EstatDados:
+    """Estatisticas de RECECAO de uma stream, so num cliente (consumo local). So VISUALIZACAO: os contadores sao
+    escritos quando chega um DATA entregue ao player e lidos pelo comando `stats`; nenhuma decisao do protocolo
+    (rotas, failover, mensagens) olha para eles. Usam o numero de sequencia que o DATA ja traz; nao ha caminhos."""
+    __slots__ = ("recebidos", "perdidos", "duplicados", "fora_ordem", "reinicios", "ultimo_seq", "ultimo_t",
+                 "media", "maior_intervalo", "buracos", "faltam")
+    JANELA_REINICIO = 1000       # um seq muito atras do ultimo (e que nao faltava) = o servidor reiniciou
+    MAX_FALTAM = 1024            # memoria limitada dos seq em falta (para contar chegadas fora de ordem)
+    MAX_BURACOS = 5
+
+    def __init__(self):
+        self.zera()
+
+    def zera(self):
+        self.recebidos = self.perdidos = self.duplicados = self.fora_ordem = self.reinicios = 0
+        self.ultimo_seq = self.ultimo_t = self.media = None
+        self.maior_intervalo = 0.0
+        self.buracos = []        # ultimos intervalos anormalmente longos: (instante em que o video voltou, duracao)
+        self.faltam = set()
+
+    def nota(self, seq, now):
+        if self.ultimo_seq is None:
+            self.recebidos, self.ultimo_seq, self.ultimo_t = 1, seq, now
+            return
+        dt = now - self.ultimo_t
+        if seq > self.ultimo_seq:
+            falt = seq - self.ultimo_seq - 1
+            if falt > 0:
+                self.perdidos += falt
+                self.faltam.update(range(max(self.ultimo_seq + 1, seq - self.MAX_FALTAM), seq))
+        elif seq in self.faltam:                       # chegou atrasado um que dava como perdido
+            self.faltam.discard(seq)
+            self.perdidos -= 1
+            self.fora_ordem += 1
+            self.recebidos += 1
+            return
+        elif self.ultimo_seq - seq > self.JANELA_REINICIO:
+            self.reinicios += 1                        # o servidor recomecou a numeracao
+            self.faltam.clear()
+        else:
+            self.duplicados += 1
+            return
+        self.recebidos += 1
+        self.ultimo_seq, self.ultimo_t = seq, now
+        self.maior_intervalo = max(self.maior_intervalo, dt)
+        if self.media is not None and dt > max(0.25, 3.0 * self.media):
+            self.buracos = (self.buracos + [(now, dt)])[-self.MAX_BURACOS:]
+        else:
+            self.media = dt if self.media is None else 0.9 * self.media + 0.1 * dt
+
+    def resumo(self, stream, now):
+        tot = self.recebidos + self.perdidos
+        return {"fluxo": stream, "recebidos": self.recebidos, "perdidos": self.perdidos,
+                "perda_pct": round(100.0 * self.perdidos / tot, 2) if tot else 0.0,
+                "duplicados": self.duplicados, "fora_ordem": self.fora_ordem, "reinicios": self.reinicios,
+                "maior_intervalo": round(self.maior_intervalo, 3),
+                "buracos": [(round(t, 1), round(d, 2)) for t, d in self.buracos],
+                "sem_dados_ha": None if self.ultimo_t is None else round(now - self.ultimo_t, 2)}
+
+
 class Node:
     def __init__(self, name, boot_addr, hello_interval=HELLO_INTERVAL, dead_after=HELLO_DEAD_AFTER,
                  advert_interval=ADVERT_INTERVAL, route_stale_after=ROUTE_STALE_AFTER,
@@ -252,6 +312,7 @@ class Node:
         self.state = INIT
         self.vizinhos = {}        # nome -> Vizinho
         self.rotas = {}           # stream -> Rota (Tabela de Rotas)
+        self.estat = {}           # stream -> EstatDados (so visualizacao: comando `stats` nos clientes)
         self.pending = {}         # msg_id -> Pending (mensagens fiaveis)
         self.probes = {}          # msg_id -> (nome, t_envio, vivo_no_envio): HELLO periodico
         self.desejadas = set(watch)  # streams que este no (cliente) quer consumir
@@ -281,6 +342,14 @@ class Node:
                   "seq": r.seq, "enviadas": r.frames_enviadas, "recebidas": r.frames_recebidas}
                  for r in sorted(self.rotas.values(), key=lambda r: r.stream)]
         return {"no": self.name, "estado": self.state, "vizinhos": viz, "rotas": rotas}
+
+    def estatisticas(self, now):
+        """Estatisticas de rececao das streams que este no consome (so leitura; para o comando `stats`)."""
+        return [e.resumo(st, now) for st, e in sorted(self.estat.items())]
+
+    def zera_estatisticas(self):
+        for e in self.estat.values():
+            e.zera()
 
     # ------------------------------------------------------------ utilitarios
     def _new_id(self):
@@ -624,6 +693,7 @@ class Node:
 
         # Entrega ao cliente local (encaminha o payload puro para o player da respetiva stream)
         if r.consumo_local:
+            self.estat.setdefault(stream, EstatDados()).nota(frame_seq, now)     # so visualizacao
             if self.abr_regras:
                 self._abr_nota_frame(stream, frame_seq, now)
             p_addr = self._player_para(stream)

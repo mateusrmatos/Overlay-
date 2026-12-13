@@ -230,8 +230,17 @@ def _handle_node_cmd(rt, line):
         rt.say("  switch <stream>           - trocar de canal mantendo a porta do player atual")
         rt.say("  abr <hd> <sd> [porta]     - ativar ABR automatico HD <-> SD")
         rt.say("  abr off                   - desativar regras ABR")
+        rt.say("  stats [reset]             - (cliente) recebidos/perdidos/duplicados/maior buraco por stream; so visualizacao")
         rt.say("  trace (t)                 - ligar/desligar trace de pacotes em direto")
         rt.say("  quit (q)                  - sair de proposito: avisa os vizinhos (BYE). Ctrl+C = crash, sem aviso")
+        return
+
+    if cmd == "stats":
+        if args and args[0].lower() == "reset":
+            logic.zera_estatisticas()
+            rt.say("estatisticas a zero")
+        else:
+            rt.say(estado.formata_stats(logic.name, logic.estatisticas(rt.now())))
         return
 
     if cmd in ("vizinhos", "v"):

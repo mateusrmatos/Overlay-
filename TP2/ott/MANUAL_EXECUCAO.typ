@@ -47,7 +47,7 @@ Este manual explica, passo a passo, *como pôr tudo a funcionar* no CORE: prepar
   [`cenarios/`], [Tabelas do bootstrapper (`fig1.json`, `fig1_denso.json`, `cenario1_core.json`, `cenario2_core.json`), o XML do CORE e os ficheiros de arestas do _overlay_.],
   [`pcap_resumo.py`], [Lê uma captura `.pcap` e descodifica o nosso protocolo (sem Wireshark).],
   [`medir.py`, `experiencias.py`], [Medições reprodutíveis na simulação (convergência, _failover_, experiências A/B).],
-  [`tests/`], [133 testes automáticos (simulação).],
+  [`tests/`], [165 testes automáticos (simulação).],
   [`ROTEIRO_TESTES.md`, `RESULTADOS_CORE.md`, `RESULTADOS_AB.md`, `EXTRAS.md`], [Roteiro de testes T1–T24, resultados medidos, experiências A/B e inventário de extras.],
 )
 
@@ -59,7 +59,7 @@ Na VM do CORE, num terminal _normal_ (não de um nó), como utilizador `core`:
 cd /home/core/Overlay-/TP2/ott
 git fetch && git checkout miguel-extras && git pull
 chmod +x lancar.sh video.sh netem.sh          # só se der "permissão negada"
-python3 -m unittest discover -s tests         # deve acabar em "OK" (133 testes)
+python3 -m unittest discover -s tests         # deve acabar em "OK" (165 testes)
 ```
 
 #atencao[Depois de qualquer `git pull` que mude `ottlib/` ou `ott.py`, é preciso *reiniciar todos os nós*. As correções estão do lado dos nós, não só do bootstrapper.]
@@ -146,6 +146,7 @@ Em cada terminal de nó também se escrevem comandos (Enter no fim):
   [`watch <stream> [porta]`], [subscrever uma _stream_ (num cliente), com porta UDP local opcional],
   [`leave <stream>`], [cancelar a subscrição],
   [`switch <stream>`], [trocar de canal mantendo a porta do _player_],
+  [`stats [reset]` ★], [só num *cliente*: por _stream_, pacotes recebidos, perdidos, duplicados, fora de ordem, maior intervalo e últimos buracos (usa o nº de sequência dos `DATA`). *Só visualização*: o protocolo nunca lê estes contadores; `stats reset` põe-nos a zero],
   [`trace` (`t`)], [ligar/desligar o rastreio de pacotes em direto],
   [`quit` (`q`)], [saída *ordenada*: envia `BYE` aos vizinhos ★. `Ctrl+C` é um _crash_ (sem aviso).],
 )
@@ -188,6 +189,7 @@ O _underlay_ do CORE é sempre o mesmo. Os hosts que um cenário não usa simple
   [*Cenário*], [*Arranque*],
   [Base (Figura 1 + S2)], [`./lancar.sh B --trace` — usa `fig1.json`],
   [Denso (todos os nós ≥ 2 vizinhos) ★], [`TOPO=fig1_denso ./lancar.sh B --trace` e reiniciar *todos* os nós; árvore com `--topology cenarios/fig1_denso.json`],
+  [Denso3 (todos os nós ≥ 3 vizinhos, N=3 do guião) ★], [`TOPO=fig1_denso3 ./lancar.sh B --trace` e reiniciar *todos* os nós; árvore com `--topology cenarios/fig1_denso3.json`],
   [Cenário 1 do guião (S1–O2–C1,C2)], [`TOPO=cenario1_core ./lancar.sh B --trace`; correm S1, O2, C1, C2; `SO_S1=1 ./lancar.sh C1` (C1 só pede `video1`); S1 com `--data-interval 0.1`],
   [Cenário 2 do guião (hub O2, superior O3, inferior O7)], [`TOPO=cenario2_core ./lancar.sh B --trace`; correm S1, O2, O3, O7, C1, C2; `SO_S1=1 ./lancar.sh C1`],
 )
@@ -335,7 +337,7 @@ Exemplo da saída de `medir.py` (valores reais, Figura 1): 71,1 pacotes/s no tot
 == Testes automáticos
 
 ```bash
-python3 -m unittest discover -s tests          # 133 testes, ~ 25 s
+python3 -m unittest discover -s tests          # 165 testes, ~ 35 s
 python3 -m unittest tests.test_bye -v          # só os do BYE
 ```
 
