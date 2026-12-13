@@ -9,10 +9,11 @@ injetados pelo FFmpeg) saem por ele, por isso a porta de origem e a porta de esc
 respostas voltam ao mesmo sitio.
 """
 import asyncio
+import signal
 import sys
 import time
 
-from . import core, wire
+from . import core, estado, wire
 
 
 class Runtime(asyncio.DatagramProtocol):
@@ -78,13 +79,32 @@ class Runtime(asyncio.DatagramProtocol):
                 self.say(a.text)
 
 
-async def serve(logic, name, bind_ip, port, trace=False, on_ready=None, on_line=None):
+async def _instala_estado(logic, bind_ip, status_port):
+    """Servidor UDP de estado (ott.py rotas/arvore) e kill -USR1 <pid> para ver a tabela de rotas."""
+    loop = asyncio.get_running_loop()
+
+    def mostra():
+        print(estado.formata_tabela(logic.estado()), flush=True)
+
+    try:
+        await loop.create_datagram_endpoint(lambda: estado.Servidor(logic), local_addr=(bind_ip, status_port))
+    except OSError as e:
+        print(f"[aviso] sem servidor de estado na porta {status_port}: {e}", flush=True)
+    try:
+        loop.add_signal_handler(signal.SIGUSR1, mostra)
+    except (NotImplementedError, RuntimeError, ValueError):
+        pass
+
+
+async def serve(logic, name, bind_ip, port, trace=False, on_ready=None, on_line=None, status_port=None):
     loop = asyncio.get_running_loop()
     rt = Runtime(logic, name, trace)
     rt.stop_event = asyncio.Event()
     transport, _ = await loop.create_datagram_endpoint(lambda: rt, local_addr=(bind_ip, port))
     stdin_fd = None
     try:
+        if status_port and hasattr(logic, "estado"):
+            await _instala_estado(logic, bind_ip, status_port)
         if on_ready is not None:
             await on_ready(rt)
         if on_line is not None and sys.stdin is not None and sys.stdin.isatty():

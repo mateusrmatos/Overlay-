@@ -27,7 +27,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from ottlib import core, runtime, wire      # noqa: E402
+from ottlib import core, estado, runtime, wire   # noqa: E402
 from ottlib.sim import Sim                  # noqa: E402
 from ottlib.topology import Topology        # noqa: E402
 
@@ -231,7 +231,7 @@ def _handle_node_cmd(rt, line):
         rt.say("  abr <hd> <sd> [porta]     - ativar ABR automatico HD <-> SD")
         rt.say("  abr off                   - desativar regras ABR")
         rt.say("  trace (t)                 - ligar/desligar trace de pacotes em direto")
-        rt.say("  quit (q)                  - encerrar o no")
+        rt.say("  quit (q)                  - sair de proposito: avisa os vizinhos (BYE). Ctrl+C = crash, sem aviso")
         return
 
     if cmd in ("vizinhos", "v"):
@@ -364,9 +364,10 @@ def _handle_node_cmd(rt, line):
         return
 
     if cmd in ("quit", "exit", "q"):
-        rt.say("a encerrar no...")
-        if rt.stop_event is not None:
-            rt.stop_event.set()
+        rt.say("a encerrar no (saida ordenada: aviso os vizinhos)...")
+        rt.run(rt.logic.despedir(rt.now()))
+        if rt.stop_event is not None:          # pequeno atraso: o socket tem de enviar os BYE antes de fechar
+            asyncio.get_running_loop().call_later(0.2, rt.stop_event.set)
         return
 
     rt.say(f"comando desconhecido: {cmd!r} (escreve 'help' para ver a lista)")
@@ -408,33 +409,11 @@ async def _run_node(a, logic, ingest_map):
             logic, a.name, a.bind, a.port, a.trace,
             on_ready=_setup_ingest,
             on_line=_handle_node_cmd,
+            status_port=None if a.sem_estado else a.port + estado.DELTA_PORTA_ESTADO,
         )
     finally:
         if status_task is not None:
             status_task.cancel()
-        for tr in ingest_transports:
-            tr.close()
-
-    async def _setup_ingest(rt):
-        loop = asyncio.get_running_loop()
-        for stream_name, port in ingest_map.items():
-            tr, _ = await loop.create_datagram_endpoint(
-                lambda s=stream_name: _IngestProtocol(rt, s),
-                local_addr=("127.0.0.1", port),
-            )
-            ingest_transports.append(tr)
-            print(f"[{a.name}] Ingestao FFmpeg ativa em 127.0.0.1:{port} -> stream '{stream_name}'",
-                  flush=True)
-        if sys.stdin is not None and sys.stdin.isatty():
-            print(f"[{a.name}] Consola interativa ativa (escreve 'help' + Enter)", flush=True)
-
-    try:
-        await runtime.serve(
-            logic, a.name, a.bind, a.port, a.trace,
-            on_ready=_setup_ingest,
-            on_line=_handle_node_cmd,
-        )
-    finally:
         for tr in ingest_transports:
             tr.close()
 
@@ -503,6 +482,8 @@ def cmd_node(a):
         abr_pairs=abr_pairs,
         keepalive_dados=a.keepalive,
         no_transit=a.no_transit,                                               # <--- NOVO
+        rejoin=not a.sem_rejoin,
+        loss_aware=not a.sem_perda,
     )
     if a.no_transit:                                                           # <--- NOVO
         print(f"[{a.name}] Modo no-transit ativo (nao reencaminha ADVERT de terceiros)", flush=True)
@@ -515,6 +496,35 @@ def cmd_node(a):
         print(f"[{a.name}] Saida de video por omissao ativa em {player_addr[0]}:{player_addr[1]}", flush=True)
 
     asyncio.run(_run_node(a, logic, ingest_map))
+
+
+def _consulta_nos(a):
+    topo = Topology.load(a.topology)
+    nomes = a.no or sorted(topo.nodes)
+    desconhecidos = [n for n in nomes if n not in topo.nodes]
+    if desconhecidos:
+        raise SystemExit(f"nos desconhecidos: {', '.join(desconhecidos)}; conhecidos: {', '.join(sorted(topo.nodes))}")
+    enderecos = {n: (topo.nodes[n]["mgmt"], topo.port + estado.DELTA_PORTA_ESTADO) for n in nomes}
+    return asyncio.run(estado.consulta(enderecos, a.timeout))
+
+
+def cmd_rotas(a):
+    estados, faltam = _consulta_nos(a)
+    for n in sorted(estados):
+        print(estado.formata_tabela(estados[n]))
+        print()
+    if faltam:
+        print("sem resposta: " + ", ".join(sorted(faltam)))
+
+
+def cmd_arvore(a):
+    estados, faltam = _consulta_nos(a)
+    print(estado.formata_arvore(estados, a.stream, faltam))
+    if a.tabelas:
+        print()
+        for n in sorted(estados):
+            print(estado.formata_tabela(estados[n]))
+            print()
 
 
 def cmd_sim(a):
@@ -540,7 +550,7 @@ def cmd_sim(a):
 
 def cmd_importar_core(a):
     from ottlib.importar import importar, le_arestas
-    d = importar(a.xml, le_arestas(a.overlay), base_ms=a.base_ms)
+    d = importar(a.xml, le_arestas(a.overlay), base_ms=a.base_ms, so_usados=a.so_usados)
     with open(a.out, "w", encoding="utf-8") as f:
         json.dump(d, f, indent=2)
     print(f"{a.out}: {len(d['nodes'])} nos overlay, {len(d['links'])} ligacoes, "
@@ -580,13 +590,32 @@ def main():
     n.add_argument("--player-port", type=int, default=0,
                    help="(compatibilidade) porta UDP local por omissao para o player")
     n.add_argument("--trace", action="store_true")
+    n.add_argument("--sem-estado", action="store_true",
+                   help="nao abre o servidor de estado (porta overlay+100); SIGUSR1 mostra a tabela de rotas")
     n.add_argument("--keepalive", action="store_true",
                    help="extra: os dados fazem de keepalive nas arestas ativas (menos HELLO, falha detetada mais depressa)")
+    n.add_argument("--sem-rejoin", action="store_true",
+                   help="desliga o extra da morte catastrofica (pedir vizinhos novos ao bootstrapper)")
+    n.add_argument("--sem-perda", action="store_true",
+                   help="experiencia A/B: a metrica ignora a perda de pacotes (so atraso medido)")
     n.add_argument("--no-transit", action="store_true",                        # <--- NOVO
                    help="modo cliente/folha: nao reencaminha ADVERT nem trafego para outros vizinhos")
     n.add_argument("--data-interval", type=float, default=1.0,
                    help="servidor: intervalo entre pacotes DATA de teste (s)")
     n.set_defaults(fn=cmd_node)
+
+    r = sub.add_parser("rotas", help="mostra a tabela de rotas de um ou mais nos (todos se nao indicar)")
+    r.add_argument("--topology", required=True)
+    r.add_argument("no", nargs="*", help="nomes dos nos (ex.: O6 C3)")
+    r.add_argument("--timeout", type=float, default=0.8)
+    r.set_defaults(fn=cmd_rotas)
+
+    t = sub.add_parser("arvore", help="desenha a arvore ativa de cada stream (consulta todos os nos)")
+    t.add_argument("--topology", required=True)
+    t.add_argument("--stream", help="so esta stream")
+    t.add_argument("--tabelas", action="store_true", help="imprime tambem a tabela de cada no")
+    t.add_argument("--timeout", type=float, default=0.8)
+    t.set_defaults(fn=cmd_arvore, no=None)
 
     s = sub.add_parser("sim")
     s.add_argument("--topology", required=True)
@@ -610,6 +639,8 @@ def main():
     i.add_argument("--xml", required=True)
     i.add_argument("--overlay", required=True, help="ficheiro de arestas do overlay (A-B por linha)")
     i.add_argument("--out", required=True)
+    i.add_argument("--so-usados", action="store_true",
+                   help="cenarios pequenos: os hosts do underlay sem arestas no overlay simplesmente nao correm")
     i.add_argument("--base-ms", type=float, default=1.0,
                    help="atraso assumido por ligacao do underlay sem netem (ms)")
     i.set_defaults(fn=cmd_importar_core)

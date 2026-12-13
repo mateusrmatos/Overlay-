@@ -1,0 +1,8 @@
+# Cenario 2 do guiao: servidor, 3 intermedios (central, superior, inferior), 2 clientes (6 nos)
+# central=O2, superior=O3 (liga a C2), inferior=O7 (liga a C1); superior e inferior ligados entre si -> caminho alternativo
+S1-O2
+O2-O3
+O2-O7
+O3-O7
+O3-C2
+O7-C1

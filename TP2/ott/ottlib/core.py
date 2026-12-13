@@ -21,6 +21,11 @@ Log = namedtuple("Log", "text")
 REGISTER_RTO0, REGISTER_RTO_MAX, REGISTER_TRIES = 0.5, 4.0, 10
 HELLO_RTO0, HELLO_RTO_MAX, HELLO_TRIES = 0.2, 4.0, 5
 CTRL_RTO0, CTRL_RTO_MAX, CTRL_TRIES = 0.3, 1.5, 4     # retransmissao de ACTIVATE/DEACTIVATE
+REJOIN_RTO0, REJOIN_RTO_MAX, REJOIN_TRIES = 0.5, 4.0, 6   # pedido ao bootstrapper numa morte catastrofica
+REJOIN_COOLDOWN = 20.0         # s: depois de pedir, so volta a pedir passado este tempo
+REJOIN_CONFIRM = 10.0          # s de silencio total antes de pedir ao bootstrapper: se o vizinho volta a dar sinal
+MAX_PAYLOAD = 1400   # bytes de media por pacote DATA: com os cabecalhos (~30 B) cabe nos 1500 B de MTU, sem fragmentacao IP
+                               # (latencia, nao morte) nunca se contacta o bootstrapper
 
 HELLO_INTERVAL, HELLO_DEAD_AFTER = 1.0, 3.0
 RTT_ALPHA = 0.125
@@ -73,7 +78,7 @@ class Pending:
 class Vizinho:
     """O que um no sabe de um vizinho: so isto. Nunca o grafo completo."""
     __slots__ = ("name", "addr", "alive", "last_heard", "rtt", "srtt", "min_rtt", "loss",
-                 "last_data", "gap", "last_probe")
+                 "last_data", "gap", "last_probe", "suspeito", "suspeito_em", "bye")
 
     def __init__(self, name, addr):
         self.name, self.addr = name, addr
@@ -83,6 +88,9 @@ class Vizinho:
         self.last_data = None     # instante do ultimo DATA recebido deste vizinho
         self.gap = None           # media movel do intervalo entre DATA consecutivos
         self.last_probe = None    # instante do ultimo HELLO periodico enviado
+        self.suspeito = False     # ja reencaminhamos as rotas por silencio de dados (sem o dar como morto)
+        self.suspeito_em = None
+        self.bye = False          # avisou que ia sair de proposito (BYE): saida certa, nao e so silencio
 
     def __repr__(self):
         return f"Vizinho({self.name}, {self.addr}, {'vivo' if self.alive else 'sem contacto'})"
@@ -127,16 +135,17 @@ class Rota:
     """Entrada na tabela de encaminhamento para um fluxo (stream).
     Mantem a rota principal (origem, custo), caminhos alternativos e contadores de dados."""
     __slots__ = (
-        "stream", "server", "origem", "custo", "seq", "last_updated",
+        "stream", "_server", "origem", "_custo", "fd", "seq", "last_updated",
         "destinos", "alternativas", "seq_por_srv", "local", "consumo_local",
-        "frames_enviadas", "frames_recebidas", "ultima_frame", "visto",
+        "frames_enviadas", "descartadas_tamanho", "frames_recebidas", "ultima_frame", "visto", "suspeita_de",
     )
 
     def __init__(self, stream, server, origem, custo, seq, now=0.0, local=False):
         self.stream = stream
-        self.server = server
+        self._custo = custo
+        self.fd = custo           # distancia viavel (DUAL): o menor custo que a rota teve; so desce
+        self._server = server
         self.origem = origem
-        self.custo = custo
         self.seq = seq
         self.last_updated = now
         self.destinos = set()
@@ -147,9 +156,35 @@ class Rota:
         self.local = local
         self.consumo_local = False
         self.frames_enviadas = 0
+        self.descartadas_tamanho = 0
         self.frames_recebidas = 0
         self.ultima_frame = None
         self.visto = {}           # destino -> instante do ultimo ACTIVATE (soft state)
+        self.suspeita_de = None   # origem atual sob suspeita (mantida: sem alternativa viavel)
+
+    @property
+    def custo(self):
+        return self._custo
+
+    @custo.setter
+    def custo(self, v):
+        # FD so desce enquanto a rota existe; recomeca quando a rota se perde (custo infinito)
+        self._custo = v
+        self.fd = float("inf") if v == float("inf") else min(self.fd, v)
+
+    @property
+    def server(self):
+        return self._server
+
+    @server.setter
+    def server(self, v):
+        if v != getattr(self, "_server", None):
+            self.fd = self._custo        # outra arvore (outro servidor): a distancia viavel recomeca
+        self._server = v
+
+    @property
+    def origem_suspeita(self):
+        return self.suspeita_de is not None and self.suspeita_de == self.origem
 
     @property
     def tem_montante(self):
@@ -184,7 +219,8 @@ class Node:
                  metric="srtt", hysteresis=ROUTE_HYSTERESIS,
                  keepalive_dados=False, tick_interval=None, active_hello_interval=10.0,
                  refresh_interval=3.0, silence_factor=4.0, silence_min=0.5, silence_confirm=0.3,
-                 no_transit=False):                                       # <--- NOVO
+                 no_transit=False, rejoin=True, rejoin_confirm=REJOIN_CONFIRM,
+                 loss_aware=True):   # <--- NOVO
         self.name = name
         self.boot_addr = tuple(boot_addr)
         self.hello_interval, self.dead_after = hello_interval, dead_after
@@ -205,13 +241,19 @@ class Node:
         self.player_addrs = {s: tuple(addr) for s, addr in (player_addrs or {}).items()}
         self.ingested_streams = set(ingested_streams)
         self.metric = metric
+        self.loss_aware = bool(loss_aware)   # False = metrica so com atraso (experiencia A/B: --sem-perda)
         self.hysteresis = hysteresis
         self.no_transit = bool(no_transit)                                # <--- NOVO
+        self.rejoin = bool(rejoin)      # extra: morte catastrofica -> pede vizinhos novos ao bootstrapper
+        self._rejoin_ultimo = None
+        self.rejoin_confirm = rejoin_confirm
+        self._isolado_desde = None      # instante do ultimo sinal de vida quando ficamos sem vizinhos vivos
+        self.saindo = False             # True depois do BYE: o no fica calado ate o processo terminar
         self.state = INIT
         self.vizinhos = {}        # nome -> Vizinho
         self.rotas = {}           # stream -> Rota (Tabela de Rotas)
         self.pending = {}         # msg_id -> Pending (mensagens fiaveis)
-        self.probes = {}          # msg_id -> (nome, t_envio): HELLO periodico
+        self.probes = {}          # msg_id -> (nome, t_envio, vivo_no_envio): HELLO periodico
         self.desejadas = set(watch)  # streams que este no (cliente) quer consumir
         self.abr_regras = []      # lista de ABRRegra (extra ABR HD <-> SD)
         for hd, sd in abr_pairs:
@@ -221,6 +263,24 @@ class Node:
         self._next_id = 1
         for s in streams:
             self.registar_stream_local(s)
+
+    # ------------------------------------------------------------ estado (so leitura, para a demo)
+    def estado(self):
+        """Resumo do que este no sabe, em tipos simples (JSON): vizinhos e tabela de rotas."""
+        inf = float("inf")
+        viz = [{"nome": v.name, "vivo": v.alive, "suspeito": v.suspeito, "visto": v.last_heard is not None,
+                "custo_ms": round(self.custo_ligacao(v.name), 2) if v.srtt else None,
+                "srtt_ms": round(v.srtt * 1000.0, 2) if v.srtt else None,
+                "perda": round(v.loss, 3)}
+               for v in sorted(self.vizinhos.values(), key=lambda v: v.name)]
+        rotas = [{"fluxo": r.stream, "servidor": r.server, "origem": r.origem,
+                  "custo": None if r.custo == inf else round(r.custo, 2),
+                  "estado": "ATIVA" if r.ativa else "INATIVA", "local": r.local,
+                  "cliente": r.consumo_local, "destinos": sorted(r.destinos),
+                  "alternativas": {k: round(t[0], 2) for k, t in sorted(r.alternativas.items())},
+                  "seq": r.seq, "enviadas": r.frames_enviadas, "recebidas": r.frames_recebidas}
+                 for r in sorted(self.rotas.values(), key=lambda r: r.stream)]
+        return {"no": self.name, "estado": self.state, "vizinhos": viz, "rotas": rotas}
 
     # ------------------------------------------------------------ utilitarios
     def _new_id(self):
@@ -244,8 +304,10 @@ class Node:
         return self.player_addrs.get(stream, self.player_addr)
 
     def _send(self, acts, dst, data):
-        """Unico ponto por onde sai um datagrama. Depois de JOINED/ORPHAN, o bootstrapper nao e contactado."""
-        if tuple(dst) == self.boot_addr and self.state in (JOINED, ORPHAN):
+        """Unico ponto por onde sai um datagrama. Depois de JOINED/ORPHAN, o bootstrapper so e contactado
+        numa morte catastrofica (T_REJOIN); qualquer outra mensagem para la e um erro."""
+        if (tuple(dst) == self.boot_addr and self.state in (JOINED, ORPHAN)
+                and not (len(data) > 1 and data[1] == wire.T_REJOIN)):
             raise AssertionError(f"{self.name}: tentativa de contactar o bootstrapper depois do arranque")
         acts.append(Send(tuple(dst), data))
 
@@ -273,6 +335,8 @@ class Node:
 
     def on_packet(self, now, src, data):
         acts = []
+        if self.saindo:
+            return acts
         try:
             tipo, mid, payload = wire.decode(data)
             handler = {
@@ -283,6 +347,7 @@ class Node:
                 wire.T_ACTIVATE: self._on_activate,
                 wire.T_DEACTIVATE: self._on_deactivate,
                 wire.T_DATA: self._on_data,
+                wire.T_BYE: self._on_bye,
             }.get(tipo)
             if handler is None:
                 acts.append(Log(f"ignorei {wire.nome_do_tipo(tipo)} de {src[0]} (ainda nao implementado)"))
@@ -294,6 +359,8 @@ class Node:
 
     def on_timer(self, now, key):
         acts = []
+        if self.saindo:
+            return acts
         if key[0] == "rtx":
             self._on_rtx(acts, key[1])
         elif key[0] == "tick":
@@ -314,6 +381,8 @@ class Node:
             if p.kind == "REGISTER":
                 self.state = ORPHAN
                 acts.append(Log(f"REGISTER sem resposta apos {p.tries} tentativas: desisto"))
+            elif p.kind == "REJOIN":
+                acts.append(Log(f"REJOIN sem resposta do bootstrapper apos {p.tries} tentativas"))
             elif p.kind == "HELLO":
                 acts.append(Log(f"{p.kind} para {p.peer} sem ACK apos {p.tries} tentativas "
                                 f"(o vizinho pode ainda nao ter arrancado; continuo a sondar "
@@ -330,7 +399,13 @@ class Node:
 
     # ------------------------------------------------------------ handlers Marco 1
     def _on_neighbours(self, acts, now, src, mid, payload):
-        if self._settle(acts, mid) is None or self.state != REGISTERING:
+        p = self._settle(acts, mid)
+        if p is None:
+            return
+        if p.kind == "REJOIN":
+            self._on_rejoin_reply(acts, now, wire.dec_neighbours(payload))
+            return
+        if self.state != REGISTERING:
             return
         entries = wire.dec_neighbours(payload)
         self.state = JOINED
@@ -376,7 +451,7 @@ class Node:
     def _on_ack(self, acts, now, src, mid, payload):
         sonda = self.probes.pop(mid, None)
         if sonda is not None:
-            self._on_sonda_ack(acts, now, src, *sonda)
+            self._on_sonda_ack(acts, now, src, *sonda[:2])
             return
         p = self._settle(acts, mid)
         if p is None:
@@ -469,6 +544,8 @@ class Node:
 
     def _enviar_rotas_conhecidas_a(self, acts, v):
         """Quando um vizinho fica vivo, envia-lhe imediatamente as rotas validas conhecidas."""
+        if self.no_transit:                       # cliente (ponta): nunca anuncia rotas, nem a vizinhos novos
+            return
         for r in self.rotas.values():
             if not r.tem_montante or r.custo == float("inf") or v.name == r.origem or v.name == r.server:
                 continue
@@ -494,6 +571,12 @@ class Node:
         Devolve True se enviou/entregou, ou False se a rota estiver inativa."""
         r = self.rotas.get(stream)
         if r is None or not r.local or not r.ativa:
+            return False
+        if payload is not None and len(payload) > MAX_PAYLOAD:
+            r.descartadas_tamanho += 1
+            if r.descartadas_tamanho == 1:
+                acts.append(Log(f"DATA [{stream}]: datagrama de {len(payload)} B > {MAX_PAYLOAD} B descartado "
+                                f"(o IP fragmentaria-o); use 'ffmpeg ... ?pkt_size=1316'"))
             return False
         r.frames_enviadas += 1
         frame_seq = r.frames_enviadas
@@ -702,30 +785,44 @@ class Node:
         acts.append(SetTimer(("tick",), self._tick_period))
         # Sondas HELLO sem resposta dentro do prazo contam como amostra de perda na ligacao
         novas_probes = {}
-        for m, (nome, t_envio) in self.probes.items():
+        for m, (nome, t_envio, vivo_no_envio) in self.probes.items():
             v = self.vizinhos.get(nome)
             if now - t_envio >= self._probe_timeout(v):
-                if v is not None and v.alive:
+                # so e perda se o vizinho estava vivo quando a sonda saiu: sondas enviadas a um vizinho
+                # morto (ou ainda a arrancar) expiravam DEPOIS do regresso e inflacionavam a perda (~25 s)
+                if v is not None and v.alive and vivo_no_envio:
                     v.loss = (1.0 - LOSS_ALPHA) * v.loss + LOSS_ALPHA * 1.0
             else:
-                novas_probes[m] = (nome, t_envio)
+                novas_probes[m] = (nome, t_envio, vivo_no_envio)
         self.probes = novas_probes
 
         for v in self.vizinhos.values():
+            if v.suspeito and v.last_heard is not None and v.last_heard > v.suspeito_em:
+                v.suspeito = False
+                for r in self.rotas.values():
+                    if r.suspeita_de == v.name:
+                        r.suspeita_de = None
+                acts.append(Log(f"vizinho {v.name} voltou a dar sinal (estava so lento ou sem dados; nao tinha caido)"))
             if v.alive and v.last_heard is not None and now - v.last_heard > self._limite_silencio(v):
                 self._vizinho_caiu(acts, now, v)
+            elif v.alive and not v.suspeito and v.last_heard is not None:
+                lim = self._limite_reencaminho(v)
+                if lim is not None and now - v.last_heard > lim:
+                    self._reencaminhar_suave(acts, now, v)
             if any(p.kind == "HELLO" and p.peer == v.name for p in self.pending.values()):
                 continue
             if self.keepalive_dados and not self._deve_sondar(v, now):
                 continue                    # aresta com dados: o proprio video prova que esta viva
             v.last_probe = now
             mid = self._new_id()
-            self.probes[mid] = (v.name, now)
+            self.probes[mid] = (v.name, now, v.alive)
             self._send(acts, v.addr, wire.enc_name_msg(wire.T_HELLO, mid, self.name))
-        if self.keepalive_dados:
-            self._refrescar_ativacoes(acts, now)
-            self._expirar_destinos(acts, now)
+        # soft state do ACTIVATE (sempre, nao so com o extra): um ACTIVATE perdido repete-se e um
+        # DEACTIVATE perdido deixa o destino expirar, por isso nunca ficam ramos ativos por engano
+        self._refrescar_ativacoes(acts, now)
+        self._expirar_destinos(acts, now)
         self._expirar_rotas(acts, now)
+        self._verifica_catastrofe(acts, now)        # isolado e o bootstrapper nao respondeu: volta a pedir
         if self.abr_regras:
             self._abr_avaliar(acts, now)
 
@@ -766,19 +863,24 @@ class Node:
                        max(self.silence_min, self.silence_factor * v.gap))
         return None
 
+    def _limite_reencaminho(self, v):
+        """Silencio de dados (mais o prazo do HELLO de confirmacao sem ACK) a partir do qual
+        REENCAMINHAMOS as rotas que dependem de v. Nao o damos como morto: um aumento de latencia
+        (ex.: 1 s numa ligacao) tambem cala os dados durante esse tempo sem o vizinho ter caido."""
+        susp = self._suspeita_dados(v)
+        return None if susp is None else susp + self._confirm_para(v)
+
     def _limite_silencio(self, v):
-        """Silencio a partir do qual o vizinho e dado como caido."""
+        """Silencio a partir do qual o vizinho e dado como CAIDO. Baseline: dead_after.
+        Com o extra, a aresta de que dependemos (montante) continua a ser dada como caida so ao fim
+        de dead_after: a recuperacao rapida e o reencaminhamento (_limite_reencaminho), nao a morte.
+        Se so lhe enviamos dados, o prazo e o do soft state (3 refrescos)."""
         if not self.keepalive_dados:
             return self.dead_after
         montante, jusante = self._papeis(v)
-        limites = []
-        if montante:
-            susp = self._suspeita_dados(v)
-            confirm = self._confirm_para(v)
-            limites.append(susp + confirm if susp is not None else self.dead_after)
         if jusante and not montante:
-            limites.append(max(self.dead_after, 3 * self.refresh_interval))
-        return min(limites) if limites else self.dead_after
+            return max(self.dead_after, 3 * self.refresh_interval)
+        return self.dead_after
 
     def _deve_sondar(self, v, now):
         """HELLO periodico: todos os hello_interval nas arestas sem dados; esparso nas ativas."""
@@ -831,9 +933,35 @@ class Node:
         if era_morto:
             self._enviar_rotas_conhecidas_a(acts, v)
 
-    def _vizinho_caiu(self, acts, now, v):
-        acts.append(Log(f"vizinho {v.name} CAIU (sem sinal ha {now - v.last_heard:.1f}s)"))
+    # ------------------------------------------------------------ extra: saida ordenada (BYE)
+    def despedir(self, now):
+        """Chamado pelo comando `quit`: avisa os vizinhos vivos de que vamos sair, para eles reencaminharem
+        logo em vez de esperarem os 3 s de silencio. UDP: cada BYE vai duas vezes (se ambos se perderem, a
+        deteção normal por silencio trata do resto). Ctrl+C NAO passa por aqui: continua a ser uma 'morte'."""
+        acts = [Log("a sair de proposito: aviso os vizinhos (BYE)")]
+        self.saindo = True        # a partir daqui nada sai deste no (nem HELLO nem ACK): senao o vizinho dava-o como vivo
+        for v in self.vizinhos.values():
+            if v.alive:
+                for _ in range(2):
+                    mid = self._new_id()
+                    self._send(acts, v.addr, wire.enc_name_msg(wire.T_BYE, mid, self.name))
+        return acts
+
+    def _on_bye(self, acts, now, src, mid, payload):
+        """Um vizinho avisou que sai: tratamos como CAIU, mas logo e com a certeza de que nao e latencia."""
+        nome = wire.dec_name_msg(payload)
+        v = self._vizinho_por_addr(src)
+        if v is None or v.name != nome or not v.alive:      # desconhecido, nome trocado ou ja dado como caido
+            return
+        acts.append(Log(f"vizinho {v.name} avisou que vai sair (BYE): reencaminho ja"))
+        self._vizinho_caiu(acts, now, v, bye=True)
+
+    def _vizinho_caiu(self, acts, now, v, bye=False):
+        if not bye:
+            acts.append(Log(f"vizinho {v.name} CAIU (sem sinal ha {now - v.last_heard:.1f}s)"))
+        v.bye = bye
         v.alive = False
+        v.suspeito = False        # ja nao e "suspeito": e CAIDO (evita "nao tinha caido" quando regressar)
         v.rtt = v.srtt = v.min_rtt = None
         v.loss = 0.0
         v.last_data = v.gap = None
@@ -842,6 +970,58 @@ class Node:
                         if p.kind in ("ACTIVATE", "DEACTIVATE") and p.peer[0] == v.name]:
             self._settle(acts, old_mid)
         self._remover_vizinho_das_rotas(acts, v.name, now)
+        self._verifica_catastrofe(acts, now)
+
+    # ------------------------------------------------------------ extra: morte catastrofica
+    def _verifica_catastrofe(self, acts, now):
+        """Morte catastrofica: este no ainda precisa de streams (tem interessados a jusante) mas ficou
+        SEM NENHUM vizinho vivo, logo sem caminho possivel. E o unico momento, para alem do arranque, em
+        que o bootstrapper volta a ser usado: pede-lhe vizinhos novos (uma vez; sem estado la)."""
+        if any(v.alive for v in self.vizinhos.values()):
+            self._isolado_desde = None             # algum vizinho deu sinal: ja nao estamos isolados
+            return
+        if not self.rejoin or self.state != JOINED:
+            return
+        if not any((not r.local) and r.tem_jusante and r.origem is None for r in self.rotas.values()):
+            return
+        # Confirmacao: so e morte catastrofica se o silencio total durar rejoin_confirm segundos. Um salto de
+        # latencia calaria os vizinhos 3 s (dead_after) mas eles voltam: nao vale a pena incomodar o bootstrapper.
+        # Excecao: se TODOS os vizinhos se despediram (BYE), a saida e certa, nao pode ser latencia: sem espera.
+        espera = 0.0 if all(v.bye for v in self.vizinhos.values()) else self.rejoin_confirm
+        if self._isolado_desde is None:
+            self._isolado_desde = max((v.last_heard for v in self.vizinhos.values() if v.last_heard is not None),
+                                      default=now)
+            if espera:
+                acts.append(Log(f"sem nenhum vizinho vivo: espero {self.rejoin_confirm:.0f} s de silencio total antes "
+                                f"de pedir ao bootstrapper (pode ser so latencia)"))
+            else:
+                acts.append(Log("sem nenhum vizinho vivo e todos se despediram (BYE): saida certa, sem espera"))
+        if now - self._isolado_desde < espera:
+            return
+        if any(p.kind == "REJOIN" for p in self.pending.values()):
+            return
+        if self._rejoin_ultimo is not None and now - self._rejoin_ultimo < REJOIN_COOLDOWN:
+            return
+        self._rejoin_ultimo = now
+        mortos = sorted(self.vizinhos)
+        mid = self._new_id()
+        acts.append(Log(f"MORTE CATASTROFICA: sem nenhum vizinho vivo ({', '.join(mortos)}) e ainda preciso de "
+                        f"streams; peco vizinhos novos ao bootstrapper"))
+        self._send_reliable(acts, self.boot_addr, mid, wire.enc_rejoin(mid, self.name, mortos),
+                            REJOIN_RTO0, REJOIN_RTO_MAX, REJOIN_TRIES, "REJOIN")
+
+    def _on_rejoin_reply(self, acts, now, entries):
+        novos = [(n, ip, port) for n, ip, port in entries if n not in self.vizinhos or not self.vizinhos[n].alive]
+        acts.append(Log("bootstrapper sugeriu: " + (", ".join(f"{n}@{ip}" for n, ip, _ in entries) or "(nada)")))
+        for nome, ip, porta in novos:
+            if nome in self.vizinhos:
+                self.vizinhos[nome].addr = (ip, porta)
+            else:
+                self.vizinhos[nome] = Vizinho(nome, (ip, porta))
+            hid = self._new_id()
+            data = wire.enc_name_msg(wire.T_HELLO, hid, self.name)
+            self._send_reliable(acts, (ip, porta), hid, data,
+                                HELLO_RTO0, HELLO_RTO_MAX, HELLO_TRIES, "HELLO", peer=nome)
 
     # ------------------------------------------------------------ tabela de rotas
     def custo_ligacao(self, nome_vizinho):
@@ -852,7 +1032,7 @@ class Node:
             return DEFAULT_LINK_COST_MS
         # v.srtt esta em segundos (ida e volta); dividimos por 2 para atraso unidirecional em ms
         base_ms = max(MIN_LINK_COST_MS, v.srtt * 500.0)
-        if v.loss < LOSS_DEADZONE:
+        if not self.loss_aware or v.loss < LOSS_DEADZONE:
             return base_ms
         # Metrica composta: atraso escalado por ETX + penalizacao aditiva de perda
         fator = 1.0 / max(0.05, 1.0 - v.loss)
@@ -979,7 +1159,8 @@ class Node:
                 r.seq_por_srv[server] = (seq, now)
 
             eh_mesma_origem = (vizinho_origem == r.origem)
-            melhor_alternativa = (r.origem is None) or self._melhor_com_histerese(novo_custo, r.custo)
+            melhor_alternativa = (r.origem is None) or (r.origem_suspeita and vizinho_origem != r.origem) \
+                or self._melhor_com_histerese(novo_custo, r.custo)
 
             if eh_mesma_origem or melhor_alternativa:
                 origem_antiga = r.origem
@@ -1022,7 +1203,8 @@ class Node:
         # Caso 3a: Nova ronda de anuncio do servidor (seq mais recente)
         if seq_novo:
             eh_mesma_origem = (vizinho_origem == r.origem)
-            melhor_alternativa = (r.origem is None) or self._melhor_com_histerese(novo_custo, r.custo)
+            melhor_alternativa = (r.origem is None) or (r.origem_suspeita and vizinho_origem != r.origem) \
+                or self._melhor_com_histerese(novo_custo, r.custo)
             if not (eh_mesma_origem or melhor_alternativa):
                 r.alternativas[vizinho_origem] = (novo_custo, seq, server)
                 return False
@@ -1120,32 +1302,59 @@ class Node:
                 self.remover_destino_rota(acts, r.stream, nome_viz)
 
             if r.origem == nome_viz:
+                self._failover_rota(acts, r, nome_viz, now)
+
+    def _failover_rota(self, acts, r, perdida, now, motivo="", manter_sem_alternativa=False):
+        """A origem `perdida` de r deixou de servir: muda para uma alternativa VIAVEL ou fica sem origem."""
+        tinha_jusante = r.tem_jusante
+        # distancia viavel (DUAL): so vale um vizinho cuja distancia anunciada seja MENOR do que o menor custo que
+        # esta rota ja teve; com o custo atual (ruidoso) dois nos podiam escolher-se um ao outro (ciclo)
+        dist_viavel = min(r.fd, r.custo)
+        validas = {}
+        for v, (c, s, srv) in r.alternativas.items():
+            if v not in self.vizinhos or not self.vizinhos[v].alive or c == float("inf"):
+                continue
+            if srv == r.server:
+                # condicao de viabilidade (DUAL): evita ciclos dentro da mesma arvore
+                if (c - self.custo_ligacao(v)) < dist_viavel:
+                    validas[v] = (c, s, srv)
+            elif self._srv_fresco(r, srv, now):
+                # arvore independente de outro servidor (failover imediato S1 -> S2)
+                validas[v] = (c, s, srv)
+        if validas:
+            melhor_v = min(validas, key=lambda v: validas[v][0])
+            c, s, srv = r.alternativas.pop(melhor_v)
+            r.origem, r.custo, r.seq, r.server = melhor_v, c, s, srv
+            if srv in r.seq_por_srv:
+                r.last_updated = r.seq_por_srv[srv][1]
+            acts.append(Log(f"failover da rota {r.stream}: nova origem {r.origem} "
+                            f"(srv={r.server}, custo {r.custo:.1f}){motivo}"))
+            if tinha_jusante:
+                self._enviar_controlo_rota(acts, wire.T_ACTIVATE, r.origem, r.stream)
+            return True
+        if manter_sem_alternativa:
+            # so SUSPEITAMOS de `perdida` (pode ser latencia): sem alternativa viavel nao largamos a
+            # origem, senao os DATA que ainda chegam eram descartados (RPF) e o ramo era podado
+            r.suspeita_de = perdida
+            acts.append(Log(f"rota {r.stream}: {perdida} suspeito mas sem alternativa viavel; mantenho-o como "
+                            f"origem (aceito logo um anuncio mais recente de outro vizinho){motivo}"))
+            return False
+        r.origem, r.custo = None, float("inf")
+        acts.append(Log(f"rota {r.stream} perdeu a origem {perdida} e nao tem alternativas!{motivo}"))
+        return False
+
+    def _reencaminhar_suave(self, acts, now, v):
+        """Extra: os dados calaram-se e o HELLO de confirmacao nao foi respondido a tempo. Reencaminha
+        as rotas que dependem de v, mas NAO o da como morto (continua vivo ate dead_after): se era so
+        latencia alta, volta a dar sinal e nada de grave aconteceu."""
+        v.suspeito, v.suspeito_em = True, now
+        acts.append(Log(f"vizinho {v.name} sem dados e sem ACK ha {now - v.last_heard:.1f}s: "
+                        f"reencaminho as rotas que dependem dele (so dado como caido ao fim de {self.dead_after:.0f}s)"))
+        for r in self.rotas.values():
+            if not r.local and r.origem == v.name and r.ativa:
                 tinha_jusante = r.tem_jusante
-                dist_viavel = r.custo      # custo que tinha pela origem que morreu
-                validas = {}
-                for v, (c, s, srv) in r.alternativas.items():
-                    if v not in self.vizinhos or not self.vizinhos[v].alive or c == float("inf"):
-                        continue
-                    if srv == r.server:
-                        # Condicao de viabilidade (DUAL): evita ciclos dentro da mesma arvore
-                        if (c - self.custo_ligacao(v)) < dist_viavel:
-                            validas[v] = (c, s, srv)
-                    elif self._srv_fresco(r, srv, now):
-                        # Arvore independente de outro servidor (permite failover imediato S1 -> S2)
-                        validas[v] = (c, s, srv)
-                if validas:
-                    melhor_v = min(validas, key=lambda v: validas[v][0])
-                    c, s, srv = r.alternativas.pop(melhor_v)
-                    r.origem, r.custo, r.seq, r.server = melhor_v, c, s, srv
-                    if srv in r.seq_por_srv:
-                        r.last_updated = r.seq_por_srv[srv][1]
-                    acts.append(Log(f"failover da rota {r.stream}: nova origem {r.origem} "
-                                    f"(srv={r.server}, custo {r.custo:.1f})"))
-                    if tinha_jusante:
-                        self._enviar_controlo_rota(acts, wire.T_ACTIVATE, r.origem, r.stream)
-                else:
-                    r.origem, r.custo = None, float("inf")
-                    acts.append(Log(f"rota {r.stream} perdeu a origem {nome_viz} e nao tem alternativas!"))
+                if self._failover_rota(acts, r, v.name, now, motivo=" [suspeita]", manter_sem_alternativa=True) and tinha_jusante:
+                    self._enviar_controlo_rota(acts, wire.T_DEACTIVATE, v.name, r.stream)
 
     def _expirar_rotas(self, acts, now):
         if self.route_stale_after is None:
@@ -1170,6 +1379,9 @@ class Node:
                 v: tup for v, tup in r.alternativas.items()
                 if v in self.vizinhos and self.vizinhos[v].alive
                 and tup[0] != float("inf") and self._srv_fresco(r, tup[2], now)
+                # mesma arvore (mesmo servidor): so alternativas viaveis (DUAL), senao podiamos
+                # escolher um vizinho que recebe o fluxo atraves de nos (ciclo)
+                and (tup[2] != r.server or (tup[0] - self.custo_ligacao(v)) < r.custo)
             }
             if validas:
                 origem_antiga = r.origem
@@ -1202,6 +1414,22 @@ class Bootstrapper:
     def start(self, now):
         return [Log(f"bootstrapper pronto; conhece {len(self.tabela)} no(s)")]
 
+    def _sugere(self, nome, mortos):
+        """Morte catastrofica de `nome`: sugere os vizinhos dos vizinhos mortos (so a tabela estatica;
+        nada fica guardado). Exclui o proprio, os mortos, os que ja eram seus vizinhos e as folhas
+        (nos com um so vizinho, tipicamente clientes, que nao servem de transito)."""
+        proprios = {n for n, _, _ in self.tabela.get(nome, [])}
+        out, vistos = [], set()
+        for m in mortos:
+            for n, ip, porta in self.tabela.get(m, []):
+                if n == nome or n in mortos or n in proprios or n in vistos:
+                    continue
+                if len(self.tabela.get(n, [])) < 2:
+                    continue
+                vistos.add(n)
+                out.append((n, ip, porta))
+        return out
+
     def on_timer(self, now, key):
         return []
 
@@ -1209,6 +1437,13 @@ class Bootstrapper:
         acts = []
         try:
             tipo, mid, payload = wire.decode(data)
+            if tipo == wire.T_REJOIN:
+                nome, mortos = wire.dec_rejoin(payload)
+                lista = self._sugere(nome, mortos)
+                acts.append(Log(f"REJOIN de {nome} ({src[0]}); mortos: {', '.join(mortos) or '-'}; "
+                                f"sugiro: {', '.join(n for n, _, _ in lista) or '(nada)'}"))
+                acts.append(Send(tuple(src), wire.enc_neighbours(mid, lista)))
+                return acts
             if tipo != wire.T_REGISTER:
                 acts.append(Log(f"ignorei {wire.nome_do_tipo(tipo)} de {src[0]}"))
                 return acts

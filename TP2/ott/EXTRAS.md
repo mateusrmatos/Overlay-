@@ -1,0 +1,73 @@
+# Inventario de extras e plano de marcacao no relatorio (ESR TP2, grupo 42)
+
+Regra do relatorio: percorrer o guiao ponto a ponto. Em cada ponto, a solucao base fica descrita normalmente; sempre que
+fizemos algo DIFERENTE ou MELHOR do que o guiao pede, aparece uma CAIXA DESTACADA com a marca ★ (cor propria) e quatro campos fixos:
+  1. Abordagem habitual (o que o guiao sugere / o que faria uma solucao normal)
+  2. O que fizemos de diferente
+  3. Trade-offs (o que ganhamos, o que custa, o que ficou de fora)
+  4. Ganho medido (numero, teste ou captura que o prova)
+No fim, uma tabela-resumo "Extras ★" liga cada caixa ao item de avaliacao que reforca. So conta se o professor souber que e extra,
+souber porque, e vir o numero: por isso nenhum extra entra sem os quatro campos.
+
+Legenda: [B] = melhor forma de fazer um ponto da BASE (conta como qualidade de implementacao);
+         [E] = extra dentro de uma etapa do guiao;  [F] = extra FORA do guiao (familia "resiliencia / falhas").
+
+## A. Melhor forma de fazer a base [B]
+| # | O que fizemos | Abordagem habitual | Trade-off | Evidencia |
+|---|---|---|---|---|
+| B1 | Tudo em UDP; ACK, retransmissao e RTO proprios para o controlo | TCP para controlo + UDP para dados | Mais codigo nosso; em troca um so socket, sem handshakes, estado da ligacao decidido por HELLO (nao pelo TCP) | wire.py, test_marco1, test_robustez |
+| B2 | Metrica = atraso medido (RTT/2, SRTT RFC 6298, alfa 1/8) | N.o de saltos | Mede-se, logo ha ruido e custo de sondas; em troca escolhe o caminho certo quando as ligacoes sao desiguais | A/B: saltos 19.8 ms medio / 50 ms pior vs RTT 12.2 / 17 ms com uma ligacao degradada |
+| B3 | Histerese de 15% na troca de pai | Trocar sempre que ha melhor | Pode ficar num caminho ligeiramente pior; em troca nao oscila | Arvore estavel 30 s apos regresso do O7 (CORE) |
+| B4 | Viabilidade tipo DUAL com distancia viavel (FD) no failover | Escolher a melhor alternativa atual | Alternativa mais conservadora; em troca sem ciclos | Ciclo real O5<->O6 (10.8 s de buraco) achado, corrigido, teste de regressao |
+| B5 | Estado "soft": ACTIVATE refrescado de 3 s, expira ao fim de 3 refreshes | Teardown explicito | Trafego de refresh; em troca nao ha estado preso se um cliente morre | Captura: refresh 3.0 s com ACK 1 ms |
+| B6 | ADVERT inundado com seq + custo acumulado, dedupe, sem reenviar para tras | (e o que o guiao pede) | — | Captura Wireshark: seq+1 de 2 s em 2 s |
+| B7 | Bootstrapper sem estado (tabela estatica nome->vizinhos), nunca calcula rotas | Controlador que calcula tudo | Nao ha rotas otimas globais; em troca sem ponto central de decisao em funcionamento | Auditoria em sim: B so e contactado quando um no fica sem vizinhos |
+| B8 | Replicacao em arvore: uma copia por RAMO | Uma copia por cliente (unicast) | — | 10 ligacoes vs 18 (-44%); S1 emite 10 pkt/s com 1 ou 5 clientes |
+| B9 | Nucleo sem I/O (eventos -> acoes) + simulador determinístico | Testar so no CORE | Mais estrutura; em troca testes repetiveis e achados de bugs | 115 testes na simulacao |
+| B10| Sem clientes: rotas inativas e 0 trafego de dados | (guiao exige) | — | T23: so ACK/HELLO/ADVERT; teste automatico |
+
+## B. Extras dentro das etapas do guiao [E]
+| # | Etapa | Extra | Abordagem habitual | Trade-off | Evidencia |
+|---|---|---|---|---|---|
+| E1 | 1 (abandono) | BYE: saida ordenada com `quit` (Ctrl+C continua a ser crash) | Detetar so por silencio | +1 mensagem; sem ACK (enviado 2x) | CORE: 0.10 s sem perder pacotes vs 1.1-2.9 s num crash |
+| E2 | 1 (monitorizar) | Dados como keepalive nas arestas ativas | HELLO periodico em todas as ligacoes | A deteção assenta nos dados (so em arestas ativas) | -35% HELLO+ACK (controlo total -30%); falha detetada em ~1 s |
+| E3 | 2 (metrica) | Penalizacao por perda (ETX + 200 ms*perda), `--sem-perda` | So atraso | Perda so medida nos HELLO; com 5% nao muda de caminho (limite assumido) | A/B: com 20% de perda 478/600 pkts vs 600/600 |
+| E4 | 2 (rotas) | Failover "suave": suspeita aos ~1 s so reencaminha; a morte so aos 3 s | Esperar o CAIU | Pode reencaminhar sem necessidade; em troca corte curto | Failover medido 1.75 s (media) vs ~3.2 s baseline |
+| E5 | 3 (testes) | `arvore`/`rotas` consultam os nos: arvore ativa de cada stream (alem do PING) | PING com log | Porta de estado em cada no | Saidas T1/T2 |
+| E6 | 4 (streaming) | Video real (FFmpeg, MPEG-TS) de ficheiro, reenviado sem descodificar; players por stream; ABR HD/SD | movie.Mjpeg | Nao e o codigo do livro (Estrategia 2: confirmar) | T8, T24; v1_hd.ts/v2_hd.ts a 1316 B |
+| E7 | 4 (streaming) | Protecao: datagrama > 1400 B descartado com aviso | Deixar o IP fragmentar | Perde-se o pacote grande | test_tamanho_datagrama |
+| E8 | topologia | Importador do XML do CORE (atrasos e caminhos reais); cenarios 1, 2 e 3 sobre o mesmo underlay | Desenhar a mao | — | cenario{1,2}_core.json, T21/T22 |
+| E9 | topologia | Cenario denso (+6 ligacoes): sem pontos unicos de falha; N>=3 nos intermedios | So a Figura 1 | Mais ligacoes = mais HELLO | CORE: O7 1.1-2.9 s, O5 2.3 s, O2+O7 1.8 s, sempre 0 REJOIN |
+| E10| geral | `--no-transit` estrito (cliente nunca anuncia nem reencaminha) | — | Em partição o cliente nao serve de ponte | test_no_transit (falha no codigo antigo) |
+
+## C. Extras FORA do guiao: familia "resiliencia / falhas" [F]  (o guiao nao fala de mortes)
+Ideia a transmitir: uma escada em que cada degrau so atua se o anterior nao chega, e o bootstrapper so aparece no ultimo.
+ L0 metrica continua (ADVERT 2 s, troca se >=15% melhor) -> L1 suspeita ~1 s (reencaminha) -> L2 CAIU aos 3 s -> L3 rota expira (6 s) -> L4 REJOIN.
+| # | Extra | Porque nao e o que um trabalho normal faz | Trade-off | Evidencia |
+|---|---|---|---|---|
+| F1 | REJOIN: morte catastrofica (no sem NENHUM vizinho vivo) pede vizinhos ao bootstrapper; so nesse caso | Ninguem trata o no isolado | Toca no B depois do arranque (regra do professor: a confirmar); flag `--sem-rejoin` | BASE: 1-2 REJOIN em mortes de O3/O5/O6/O7; DENSO: 0 |
+| F2 | Confirmacao de 10 s de silencio total antes do REJOIN | Pedir logo ao B | Recuperacao catastrofica ~10 s | Salto de latencia 2/3/5 s: 0 REJOIN falsos (antes: 1 falso com 8-20 s de buraco) |
+| F3 | BYE salta a confirmacao (saida certa nao e latencia) | — | — | BASE O7: 0.2 s (REJOIN imediato) vs 10.3 s |
+| F4 | Estudo morte vs latencia: ate 2.5 s estaveis nao ha CAIU; salto subito limite 1-2 s | Timeout fixo sem analise | Timeout fixo (3 s): "timeout que aprende" fica como trabalho futuro | latencia 1-5 s: entrega completa |
+| F5 | Falhas multiplas e partição real (O7+O5; O2+O7; S1+S2): comportamento definido e testado | So morte unica | Clientes nunca sao reles (no-transit) | T12, T13, 6a-6c, cenario denso |
+| F6 | Rotas fantasma: S1/S2 mortos -> rotas expiram sozinhas e voltam com seq novo | — | ~7 s de rotas fantasma | T13 |
+| F7 | Perda espuria eliminada (sondas a vizinho morto nao contam) e mensagem contraditoria corrigida | — | — | test_perda_sondas (19% espurios no CORE antes) |
+| F8 | Ferramentas: `pcap_resumo` (buraco por destino/stream de qualquer origem), `netem.sh`, `experiencias.py` | Olhar para logs | — | todas as medidas de CORE |
+
+## D. Riscos e limites a ASSUMIR no relatorio (nao esconder)
+- REJOIN toca no bootstrapper depois do arranque: pergunta enviada ao professor; `--sem-rejoin` e a rede de seguranca; mostramos as duas variantes.
+- Estrategia 2 de streaming (FFmpeg/MPEG-TS) em vez do movie.Mjpeg: pergunta enviada; plano B = fragmentacao + modo Mjpeg (~2 h).
+- Um crash custa 1-4 s (so a saida anunciada e instantanea); com 5% de perda a metrica nao muda; timeout de morte fixo (3 s); DATA so tem n.o de sequencia (sem relogio);
+  sem o B a rede ja a correr continua mas nos novos nao entram; folhas da Figura 1 tem 1 vizinho (o denso cobre o N>=2).
+
+## E. REGRA DE CONHECIMENTO (ninguem sabe a arvore) -- a escrever com destaque no relatorio
+O que cada parte SABE (e nada mais):
+- No: os seus vizinhos diretos (nome, IP, porta; custo medido com HELLO/ACK); por stream, UM pai (origem = proximo salto), os seus filhos (destinos)
+  e as alternativas (so vizinhos diretos); o custo acumulado do ADVERT e um numero (soma), nao um caminho. Nunca ve caminhos, nem nos de transito, nem a arvore.
+- Mensagens: ADVERT = stream, servidor, seq, custo; ACTIVATE/DEACTIVATE = stream; DATA = stream, seq, payload; HELLO/BYE/REGISTER = nome; ACK = 4 bytes. Nenhuma leva caminhos.
+- Bootstrapper: le UMA tabela estatica "nome -> vizinhos" (o guiao permite-o: ficheiro de configuracao do overlay). Nao guarda NADA do que recebe, nao sabe
+  rotas, streams, clientes ativos nem a arvore. Depois do arranque so recebe REJOIN (nome do no isolado + nomes dos vizinhos mortos) e responde com vizinhos da tabela estatica.
+  Guarda em tempo de execucao: um no que contacte o B depois do arranque com outra coisa que nao REJOIN levanta erro.
+- `ott.py arvore` / `rotas`: ferramenta de OBSERVACAO externa (outro processo, outra porta: overlay+100, pergunta "STATUS" a cada no e desenha). Nenhum no a recebe, o
+  protocolo nao tem mensagem STATUS, o core.py nem importa o modulo. `--sem-estado` desliga-a sem mudar nada na rede.
+Prova automatica: tests/test_separacao_conhecimento.py (T25).
