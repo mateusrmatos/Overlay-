@@ -10,10 +10,12 @@
 # MODO=video: ingestao FFmpeg (video.sh emitir) e player (video.sh ver). Portas por stream:
 #   ingestao videoN -> 888N      player videoN -> 999N     (ex.: video2 -> 8882 / 9992)
 # Variaveis: D (pasta do ott), BOOT (IP:porta do bootstrapper), DRY=1 (so mostra o comando),
+#   DI (intervalo entre DATA dos servidores em modo teste, s; omissao 0.1 = 10 pacotes/s, como na simulacao; DI=1 volta a 1/s),
 #   TOPO=fig1_denso|cenario1_core|cenario2_core (so no B; omissao fig1), SO_S1=1 (cenarios 1 e 2: so ha o S1, C1 pede so video1).
 D=${D:-/home/core/Overlay-/TP2/ott}
 BOOT=${BOOT:-10.0.20.21:9000}
 MODO=${MODO:-teste}
+DI=${DI:-0.1}
 N=$1; shift
 
 serve_args() {   # streams que o servidor $1 anuncia
@@ -30,8 +32,8 @@ watch_args() {   # streams que o cliente quer
 }
 case "$N" in
   B)  CMD="python3 $D/ott.py bootstrap --topology $D/cenarios/${TOPO:-fig1}.json" ;;
-  S1) CMD="python3 $D/ott.py node --name S1 --boot $BOOT --keepalive $(serve_args video1 video2)" ;;
-  S2) CMD="python3 $D/ott.py node --name S2 --boot $BOOT --keepalive $(serve_args video3 video4)" ;;
+  S1) CMD="python3 $D/ott.py node --name S1 --boot $BOOT --keepalive --data-interval $DI $(serve_args video1 video2)" ;;
+  S2) CMD="python3 $D/ott.py node --name S2 --boot $BOOT --keepalive --data-interval $DI $(serve_args video3 video4)" ;;
   C1) CMD="python3 $D/ott.py node --name C1 --boot $BOOT --keepalive --no-transit $(watch_args video1 $([ -z "$SO_S1" ] && echo video3))" ;;
   C2) CMD="python3 $D/ott.py node --name C2 --boot $BOOT --keepalive --no-transit $(watch_args video1 video2)" ;;
   C3) CMD="python3 $D/ott.py node --name C3 --boot $BOOT --keepalive --no-transit $(watch_args video1 video4)" ;;

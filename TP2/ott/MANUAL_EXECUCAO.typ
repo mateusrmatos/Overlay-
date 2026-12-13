@@ -115,7 +115,7 @@ Abrir um terminal por nó (duplo clique no nó no CORE). Em *cada* um, primeiro 
 ./lancar.sh C1   # e o mesmo para C2, C3, C4, C5
 ```
 
-O nome do nó decide o papel (`B` bootstrapper, `S*` servidor, `O*` intermédio, `C*` cliente). Qualquer _flag_ extra escrita depois do nome é passada ao `ott.py node` (ex.: `./lancar.sh O5 --trace`). Para ver o comando exato sem o executar: `DRY=1 ./lancar.sh C4`.
+O nome do nó decide o papel (`B` bootstrapper, `S*` servidor, `O*` intermédio, `C*` cliente). Nos servidores o `lancar.sh` acrescenta `--data-interval 0.1` (10 pacotes/s; `DI=1` volta a 1/s). Qualquer _flag_ extra escrita depois do nome é passada ao `ott.py node` (ex.: `./lancar.sh O5 --trace`). Para ver o comando exato sem o executar: `DRY=1 ./lancar.sh C4`.
 
 #nota[No modo por omissão (`MODO=teste`) os servidores geram pacotes de teste e os clientes escrevem `DATA [videoN] frame #k …` no terminal. Isto serve para provar o encaminhamento sem vídeo. O vídeo real está na secção 5.]
 
@@ -192,7 +192,7 @@ O _underlay_ do CORE é sempre o mesmo. Os hosts que um cenário não usa simple
   [Base (Figura 1 + S2)], [`./lancar.sh B --trace` — usa `fig1.json`],
   [Denso (todos os nós ≥ 2 vizinhos) ★], [`TOPO=fig1_denso ./lancar.sh B --trace` e reiniciar *todos* os nós; árvore com `--topology cenarios/fig1_denso.json`],
   [Denso3 (todos os nós ≥ 3 vizinhos, N=3 do guião) ★], [`TOPO=fig1_denso3 ./lancar.sh B --trace` e reiniciar *todos* os nós; árvore com `--topology cenarios/fig1_denso3.json`],
-  [Cenário 1 do guião (S1–O2–C1,C2)], [`TOPO=cenario1_core ./lancar.sh B --trace`; correm S1, O2, C1, C2; `SO_S1=1 ./lancar.sh C1` (C1 só pede `video1`); S1 com `--data-interval 0.1`],
+  [Cenário 1 do guião (S1–O2–C1,C2)], [`TOPO=cenario1_core ./lancar.sh B --trace`; correm S1, O2, C1, C2; `SO_S1=1 ./lancar.sh C1` (C1 só pede `video1`); o `lancar.sh` já lança o S1 a 10 pacotes/s],
   [Cenário 2 do guião (hub O2, superior O3, inferior O7)], [`TOPO=cenario2_core ./lancar.sh B --trace`; correm S1, O2, O3, O7, C1, C2; `SO_S1=1 ./lancar.sh C1`],
 )
 
@@ -225,7 +225,7 @@ O _underlay_ do CORE é sempre o mesmo. Os hosts que um cenário não usa simple
 - No *denso* e no *denso3* há alternativas já conhecidas pelos nós (`alternativas`): a recuperação é local, sem bootstrapper, e o buraco é só o tempo de detetar o silêncio e esperar pelo ADVERT.
 - O *custo* do denso3 é controlo: cerca do dobro de HELLO por segundo (30,6 contra 14,8).
 - *Limite assumido:* três mortes seguidas (por exemplo O2+O5+O7) partem mesmo a rede, em qualquer cenário.
-- Medições com 1 DATA/s (o valor por omissão do servidor em modo teste) dão buracos maiores, porque a suspeita de silêncio é proporcional ao intervalo entre pacotes: para as demonstrações, lançar S1 e S2 com `--data-interval 0.1` (10/s, mais próximo de vídeo real).
+- Com 1 DATA/s os buracos são maiores (cerca de 4 s numa morte), porque a suspeita de silêncio é proporcional ao intervalo entre pacotes. Por isso o `lancar.sh` lança o S1 e o S2 com `--data-interval 0.1` (10/s, mais próximo de vídeo real e igual à simulação); `DI=1 ./lancar.sh S1` volta a 1/s (terminais menos cheios). Quem arranca o `ott.py node` à mão fica com 1/s por omissão.
 
 *Que cenário mostrar e o que dizer.* Mostram-se os dois, pela ordem:
 1. *Base primeiro*, porque é o que o guião pede (Figura 1 + S2). Prova que a solução cumpre os requisitos e mostra o limite: pontos únicos de falha e REJOIN (10 s).
@@ -235,7 +235,7 @@ O _underlay_ do CORE é sempre o mesmo. Os hosts que um cenário não usa simple
 
 == Roteiro da demonstração (cerca de 10 minutos)
 
-1. *Base.* `./lancar.sh B --trace`, os outros nós (S1 e S2 com `--data-interval 0.1`). Mostrar `vizinhos` num nó (só vizinhos diretos) e `arvore` (observador externo, nunca usado pelo sistema).
+1. *Base.* `./lancar.sh B --trace`, os outros nós (o S1 e o S2 já saem a 10 pacotes/s). Mostrar `vizinhos` num nó (só vizinhos diretos) e `arvore` (observador externo, nunca usado pelo sistema).
 2. *Fluxo.* Os clientes escrevem `DATA`; o C3 pede video1 e video4 (dois servidores). Num cliente, `stats reset`.
 3. *Morte do O7 (Ctrl+C).* Explicar a escada: métrica, suspeita, CAIU, expiração, REJOIN. No C3 `stats`: o `maior intervalo` é o buraco medido. `arvore` outra vez: continua a ser árvore.
 4. *Isolamento* (opcional, base): matar o vizinho único de um cliente → ao fim de ~10 s aparece o REJOIN no B e o cliente volta. Mostra a morte catastrófica.
@@ -294,7 +294,7 @@ O bootstrapper só devia servir no arranque. O nosso extra de "morte catastrófi
   [`--sem-perda` ★], [experiência A/B: a métrica ignora a perda e usa só o atraso medido],
   [`--sem-estado`], [não abre a porta de estado (`rotas`/`arvore` deixam de funcionar para este nó)],
   [`--trace`], [mostra os pacotes em direto],
-  [`--data-interval S`], [servidor em modo teste: intervalo entre `DATA` (s)],
+  [`--data-interval S`], [servidor em modo teste: intervalo entre `DATA` (s); omissão do `ott.py` 1 s. O `lancar.sh` usa 0,1 s (variável `DI`)],
   [`--port`, `--bind`], [porta do _overlay_ (5000) e endereço de escuta (só para testes locais)],
 )
 

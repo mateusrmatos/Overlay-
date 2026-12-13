@@ -25,6 +25,7 @@ Qualquer no aceita comandos escritos no terminal (help, rotas, vizinhos, watch, 
 T1  Arvore:            python3 ott.py arvore --topology cenarios/fig1.json   (de qualquer no; mostra a arvore ativa de cada stream)
 T2  Rotas de um no:    python3 ott.py rotas --topology cenarios/fig1.json O6 C3
 T3  Todos recebem:     clientes mostram "DATA [videoN]" das suas streams (T1 tem de mostrar cada cliente na arvore)
+NOTA: o lancar.sh lanca S1 e S2 a 10 DATA/s (--data-interval 0.1; DI=1 volta a 1/s). Com 1/s uma morte de no deixa ~4 s sem video (a suspeita de silencio e proporcional ao intervalo entre pacotes); com 10/s ~1 s, como na simulacao.
 T4  Morte de no:       kill do O7 (fechar o terminal / Ctrl+C) -> C3/C1 mudam de pai em ~1 s; C2 fica sem stream (ponto unico)
 T5  Regresso:          voltar a lancar O7 -> volta a ser anunciado, rotas melhores regressam sem oscilar (ver T1)
 T6  Latencia:          ./netem.sh O7 500   (e 1000)   -> NINGUEM pode ser dado como CAIU; stream continua; ./netem.sh limpar
@@ -57,7 +58,7 @@ T20 Saida ordenada:    no terminal de um no escrever  quit  (NAO Ctrl+C): o no a
                        sem esperar os 3 s do CAIU. Ctrl+C continua a ser um crash (sem BYE) -> comparar as duas formas no mesmo no (ex. O7 no DENSO, captura no C2/C3 com pcap_resumo).
                        Esperado (sim): DENSO O7: buraco 0.4 s com quit vs 4.4 s com Ctrl+C; BASE O7 (C2 isolado): 0.2 s e REJOIN imediato (sem os 10 s de confirmacao) vs 10.3 s.
                        No B (--trace) continua a chegar so o REJOIN dos nos isolados, nunca nada durante o funcionamento normal.
-T21 Cenario 1 (guiao): servidor - intermedio - 2 clientes. No B:  TOPO=cenario1_core ./lancar.sh B --trace ; arrancar S1 (--data-interval 0.1), O2, C1, C2 (SO_S1=1 ./lancar.sh C1 ; C2 como sempre; so correm estes 4 nos).
+T21 Cenario 1 (guiao): servidor - intermedio - 2 clientes. No B:  TOPO=cenario1_core ./lancar.sh B --trace ; arrancar S1 (o lancar.sh ja usa 10 DATA/s), O2, C1, C2 (SO_S1=1 ./lancar.sh C1 ; C2 como sempre; so correm estes 4 nos).
                        Verificar: arvore --topology cenarios/cenario1_core.json ; O2 replica para C1 e C2 (o S1 so envia uma copia); matar C1 -> C2 continua; relancar C1 -> volta.
 T22 Cenario 2 (guiao): servidor - central(O2) - superior(O3)/inferior(O7) ligados entre si - C2(no O3) e C1(no O7). TOPO=cenario2_core ./lancar.sh B --trace ; arrancar S1, O2, O3, O7, C1 (SO_S1=1), C2 (6 nos).
                        Caminho alternativo: no O2 (2.a shell)  ./netem.sh O7 perda 100  (buraco negro O2->O7) -> o O7 passa a receber pelo O3 (O2-O3-O7); C1 corta ~1-3 s e continua; sem REJOIN no B.  ./netem.sh O7 limpar -> volta ao caminho direto.
