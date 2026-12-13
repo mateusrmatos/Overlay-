@@ -20,7 +20,9 @@ BOOT = "BOOT"
 
 
 class Sim:
-    def __init__(self, topo, seed=1, mgmt_delay=0.001, mgmt_loss=0.0, verbose=False):
+    def __init__(self, topo, seed=1, mgmt_delay=0.001, mgmt_loss=0.0, verbose=False, node_opts=None, jitter_ms=0.0):
+        self.jitter = jitter_ms / 1000.0      # variacao aleatoria do atraso de cada pacote (0..jitter)
+        self.node_opts = dict(node_opts or {})      # opcoes passadas a cada core.Node
         self.topo = topo if isinstance(topo, Topology) else Topology(topo)
         self.rng = random.Random(seed)
         self.now = 0.0
@@ -32,7 +34,7 @@ class Sim:
         self.trace = []                # (t, origem, destino, tipo, msg_id, estado)
         self.logs = []                 # (t, dono, texto)
         self.verbose = verbose
-        self._boot = core.Bootstrapper(self.topo.tabela_vizinhos())
+        self._boot = core.Bootstrapper(self.topo.tabela_vizinhos(), no_transit=self.topo.sem_transito())
         self.logic[BOOT] = None        # so existe depois de start_boot()
 
     # ---------------------------------------------------------------- agendamento
@@ -48,6 +50,10 @@ class Sim:
 
     def kill(self, nome, at):
         self._push(at, "kill", nome)
+
+    def leave(self, nome, at):
+        """Saida ordenada (comando quit): envia BYE aos vizinhos e so depois deixa de existir."""
+        self._push(at, "leave", nome)
 
     def restart(self, nome, at):
         self._push(at, "start", nome)
@@ -71,8 +77,20 @@ class Sim:
             logic = self.logic[BOOT] = self._boot
         else:
             self._cancel_all(nome)
-            logic = self.logic[nome] = core.Node(nome, self.topo.boot_addr)
+            info = self.topo.nodes[nome]
+            logic = self.logic[nome] = core.Node(
+                nome, self.topo.boot_addr,
+                streams=info.get("streams", ()),
+                watch=info.get("watch", ()),
+                **{**self.node_opts, **({"no_transit": True} if info.get("no_transit") else {})},
+            )
         self._exec(nome, logic.start(self.now))
+
+    def _ev_leave(self, nome):
+        logic = self.logic.get(nome)
+        if logic is not None:
+            self._exec(nome, logic.despedir(self.now))
+        self._ev_kill(nome)
 
     def _ev_kill(self, nome):
         self.logic[nome] = None
@@ -117,15 +135,39 @@ class Sim:
             return self.mgmt
         l = self.topo.link_between(de, para)
         if l is None:
-            return None
+            return self._underlay(de, para)
         return {"delay": l.get("delay_ms", 10) / 1000.0, "loss": l.get("loss", 0.0)}
+
+    def _underlay(self, de, para):
+        """Nos nao adjacentes no overlay (so acontece depois de uma morte catastrofica, quando o bootstrapper
+        sugere vizinhos novos): o IP continua a encaminhar, como no CORE, mesmo com o processo de um no
+        intermedio morto. Atraso = caminho mais curto pelas ligacoes; perda = a do caminho."""
+        import heapq
+        adj = {}
+        for l in self.topo.links:
+            d, p = l.get("delay_ms", 10) / 1000.0, l.get("loss", 0.0)
+            adj.setdefault(l["a"], []).append((l["b"], d, p))
+            adj.setdefault(l["b"], []).append((l["a"], d, p))
+        best, heap = {de: (0.0, 1.0)}, [(0.0, de, 1.0)]
+        while heap:
+            d, n, ok = heapq.heappop(heap)
+            if n == para:
+                return {"delay": d, "loss": 1.0 - ok}
+            if d > best.get(n, (float("inf"),))[0]:
+                continue
+            for m, dd, pp in adj.get(n, ()):
+                nd = d + dd
+                if nd < best.get(m, (float("inf"),))[0]:
+                    best[m] = (nd, ok * (1.0 - pp))
+                    heapq.heappush(heap, (nd, m, ok * (1.0 - pp)))
+        return None
 
     def _src_addr(self, de, para):
         if de == BOOT:
             return self.topo.boot_addr
         if para == BOOT:
             return (self.topo.nodes[de]["mgmt"], self.topo.port)
-        return (self.topo.addr_towards(de, para), self.topo.port)
+        return (self.topo.addr_towards(de, para) or self.topo.nodes[de]["mgmt"], self.topo.port)
 
     def _send(self, de, dst, data):
         para = self.topo.owner.get(dst[0])
@@ -141,7 +183,8 @@ class Sim:
             self._trace(de, para, tipo, mid, "perdido")
             return
         self._trace(de, para, tipo, mid, "enviado")
-        self._push(self.now + p["delay"], "deliver", para, self._src_addr(de, para), data)
+        self._push(self.now + p["delay"] + (self.rng.uniform(0.0, self.jitter) if self.jitter else 0.0),
+                   "deliver", para, self._src_addr(de, para), data)
 
     # ---------------------------------------------------------------- registo
     def _trace(self, de, para, tipo, mid, estado):

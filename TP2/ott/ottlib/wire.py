@@ -1,6 +1,6 @@
-"""Formato das mensagens (binario, big-endian) - Marco 1 & 2.
+"""Formato das mensagens (binario, big-endian) - Marco 1, 2 & Dados.
 
-Cada datagrama UDP de controlo comeca por um cabecalho de 4 bytes:
+Cada datagrama UDP comeca por um cabecalho de 4 bytes:
 
     +---------+--------+---------------+
     | versao  | tipo   | msg_id        |
@@ -27,7 +27,7 @@ T_NEIGHBOURS = 2   # bootstrapper -> no:  lista de vizinhos (nome, ip, porta)
 T_HELLO = 3        # no -> vizinho:       "sou o N1" (fiavel: espera ACK)
 T_ACK = 4          # confirmacao de uma mensagem fiavel
 
-# --- tipos usados no Marco 2 (Rotas) e seguintes
+# --- tipos usados no Marco 2 (Rotas) e Dados
 T_ADVERT = 5       # anuncio de rota (stream, servidor, seq, metrica)
 T_QUERY = 6
 T_REPLY = 7
@@ -35,18 +35,22 @@ T_ACTIVATE = 8     # pedido de ativacao de fluxo (downstream -> upstream)
 T_DEACTIVATE = 9   # cancelamento de fluxo (downstream -> upstream)
 T_PROBE = 10
 T_ECHO = 11
-T_DATA = 12
+T_DATA = 12        # pacote de dados/video (upstream -> downstream pelas rotas ativas)
+T_REJOIN = 13      # no isolado -> bootstrapper: "morreram os meus vizinhos X, Y: dá-me outros" (morte catastrofica)
+T_BYE = 14         # no que vai sair de proposito (comando quit) -> vizinhos: "saio ja, nao esperem os 3 s"
 
 NOMES = {
     T_REGISTER: "REGISTER", T_NEIGHBOURS: "NEIGHBOURS", T_HELLO: "HELLO", T_ACK: "ACK",
     T_ADVERT: "ADVERT", T_QUERY: "QUERY", T_REPLY: "REPLY", T_ACTIVATE: "ACTIVATE",
     T_DEACTIVATE: "DEACTIVATE", T_PROBE: "PROBE", T_ECHO: "ECHO", T_DATA: "DATA",
+    T_REJOIN: "REJOIN", T_BYE: "BYE",
 }
 
 HDR = struct.Struct("!BBH")
 _ENTRY_TAIL = struct.Struct("!4sH")    # ip (4 bytes) + porta (2 bytes)
 _ADVERT_TAIL = struct.Struct("!HI")    # seq (2 bytes) + custo escalado (4 bytes)
-_COST_SCALE = 1000                     # milissegundos / milésimas de unidade
+_DATA_SEQ = struct.Struct("!I")        # frame_seq (4 bytes sem sinal)
+_COST_SCALE = 1000                     # milissegundos / milesimas de unidade
 _COST_INF = 0xFFFFFFFF                 # valor reservado para float("inf")
 
 
@@ -106,6 +110,30 @@ def dec_name_msg(payload):
     if end != len(payload):
         raise WireError("bytes a mais")
     return name
+
+
+# ---------------------------------------------------------------- REJOIN
+def enc_rejoin(msg_id, name, mortos):
+    """REJOIN: quem pede e a lista dos vizinhos que deu como mortos (nomes)."""
+    if len(mortos) > 255:
+        raise WireError("mortos a mais")
+    body = _pack_name(name) + bytes([len(mortos)])
+    for m in mortos:
+        body += _pack_name(m)
+    return encode(T_REJOIN, msg_id, body)
+
+
+def dec_rejoin(payload):
+    name, off = _unpack_name(payload, 0)
+    if off >= len(payload):
+        raise WireError("contador em falta")
+    count, off, mortos = payload[off], off + 1, []
+    for _ in range(count):
+        m, off = _unpack_name(payload, off)
+        mortos.append(m)
+    if off != len(payload):
+        raise WireError("bytes a mais")
+    return name, mortos
 
 
 # ---------------------------------------------------------------- NEIGHBOURS
@@ -171,3 +199,24 @@ def enc_stream_msg(tipo, msg_id, stream):
 
 def dec_stream_msg(payload):
     return dec_name_msg(payload)
+
+
+# ---------------------------------------------------------------- DATA (Transporte de Fluxos)
+def enc_data(msg_id, stream, frame_seq, data_bytes=b""):
+    """Pacote de dados multimédia: nome da stream, num de frame (32 bits) e payload."""
+    if not isinstance(data_bytes, (bytes, bytearray, memoryview)):
+        raise WireError("payload de DATA tem de ser bytes")
+    if frame_seq < 0:
+        raise WireError(f"frame_seq invalido: {frame_seq}")
+    body = _pack_name(stream) + _DATA_SEQ.pack(frame_seq & 0xFFFFFFFF) + bytes(data_bytes)
+    return encode(T_DATA, msg_id, body)
+
+
+def dec_data(payload):
+    """Devolve (stream, frame_seq, data_bytes)."""
+    stream, off = _unpack_name(payload, 0)
+    if off + _DATA_SEQ.size > len(payload):
+        raise WireError("DATA truncado (sem frame_seq)")
+    (frame_seq,) = _DATA_SEQ.unpack_from(payload, off)
+    off += _DATA_SEQ.size
+    return stream, frame_seq, payload[off:]
