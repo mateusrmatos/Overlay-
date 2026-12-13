@@ -2,7 +2,7 @@
 """ott - overlay OTT (TP2 ESR). Marco 1, 2, Multi-stream, Consola Interativa & ABR.
 
   Bootstrapper (no B):
-      python3 ott.py bootstrap --topology cenarios/cenario3.json [--port 9000] [--trace]
+      python3 ott.py bootstrap --topology cenarios/fig1.json [--port 9000] [--trace]
 
   Um no Servidor com 2 qualidades reais do FFmpeg (HD na 8888, SD na 8889):
       python3 ott.py node --name S2 --boot 10.0.20.21:9000 \\
@@ -17,7 +17,7 @@
           --no-transit --player s1_v1:9999 --player s2_v1:9998
 
   Simulacao em tempo virtual (sem rede, sem CORE):
-      python3 ott.py sim --topology cenarios/cenario3.json --serve S1:video1 --watch C3:video1
+      python3 ott.py sim --topology cenarios/fig1.json --serve S1:video1 --watch C3:video1
 """
 import argparse
 import asyncio

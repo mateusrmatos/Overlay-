@@ -170,5 +170,14 @@ class TestCenario2CorteDeLigacao(unittest.TestCase):
             self.assertLess(max(b - a for a, b in zip(w, w[1:])), limite, c)
 
 
+class TestMedir(unittest.TestCase):
+    def test_no_inexistente_da_erro_claro(self):
+        import medir
+        with self.assertRaises(SystemExit) as c:
+            medir.medir(os.path.join(CEN, "fig1.json"), [("O1", "video1")], [])
+        self.assertIn("O1", str(c.exception))
+        self.assertIn("S1", str(c.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

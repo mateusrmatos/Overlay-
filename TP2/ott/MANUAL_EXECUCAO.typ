@@ -1,5 +1,5 @@
 // Manual de execução — TP2 ESR (overlay OTT)
-#set document(title: "Manual de execução — TP2 ESR", author: "Miguel Páscoa")
+#set document(title: "Manual de execução — TP2 ESR", author: ("Miguel Páscoa", "Mateus Matos"))
 #set page(paper: "a4", margin: (x: 2.2cm, y: 2.3cm), numbering: "1", footer: context [
   #set text(8pt, fill: luma(110))
   ESR TP2 · PL4 · Grupo 42 · Manual de execução #h(1fr) #counter(page).display()
@@ -26,7 +26,7 @@
   #v(0.2cm)
   #text(14pt)[TP2 — Serviço de entrega multimédia _overlay_ OTT]
   #v(0.7cm)
-  Miguel Páscoa (nº 64007) · Grupo 42 · Turno PL4
+  Miguel Páscoa (nº 64007) · Mateus Matos (PG64006) · Grupo 42 · Turno PL4
 ]
 #v(1.2cm)
 
@@ -48,7 +48,7 @@ Este manual explica, passo a passo, *como pôr tudo a funcionar* no CORE: prepar
   [`pcap_resumo.py`], [Lê uma captura `.pcap` e descodifica o nosso protocolo (sem Wireshark).],
   [`comparar_cenarios.py`], [Simula base / denso / denso3 e imprime, por morte, o pior buraco e os contactos ao bootstrapper (tabela da secção 7).],
   [`medir.py`, `experiencias.py`], [Medições reprodutíveis na simulação (convergência, _failover_, experiências A/B).],
-  [`tests/`], [181 testes automáticos (simulação).],
+  [`tests/`], [182 testes automáticos (simulação).],
   [`ROTEIRO_TESTES.md`, `RESULTADOS_CORE.md`, `RESULTADOS_AB.md`, `EXTRAS.md`], [Roteiro de testes T1–T24, resultados medidos, experiências A/B e inventário de extras.],
 )
 
@@ -60,7 +60,7 @@ Na VM do CORE, num terminal _normal_ (não de um nó), como utilizador `core`:
 cd /home/core/Overlay-/TP2/ott
 git fetch && git checkout miguel-extras && git pull
 chmod +x lancar.sh video.sh netem.sh          # só se der "permissão negada"
-python3 -m unittest discover -s tests         # deve acabar em "OK" (181 testes)
+python3 -m unittest discover -s tests         # deve acabar em "OK" (182 testes)
 ```
 
 #atencao[Depois de qualquer `git pull` que mude `ottlib/` ou `ott.py`, é preciso *reiniciar todos os nós*. As correções estão do lado dos nós, não só do bootstrapper.]
@@ -240,7 +240,7 @@ O _underlay_ do CORE é sempre o mesmo. Os hosts que um cenário não usa simple
 3. *Morte do O7 (Ctrl+C).* Explicar a escada: métrica, suspeita, CAIU, expiração, REJOIN. No C3 `stats`: o `maior intervalo` é o buraco medido. `arvore` outra vez: continua a ser árvore.
 4. *Isolamento* (opcional, base): matar o vizinho único de um cliente → ao fim de ~10 s aparece o REJOIN no B e o cliente volta. Mostra a morte catastrófica.
 5. *Denso3.* Parar tudo, `TOPO=fig1_denso3 ./lancar.sh B --trace`, relançar todos os nós. Matar o O7 (≈1 s) e o O5 (≈2,3 s); B sem REJOIN. Opcional: O2 e 2 s depois O7.
-6. *Fecho.* Mostrar `comparar_cenarios.py` (a tabela acima), `python3 -m unittest discover -s tests` (181 testes OK) e a secção "Regra de conhecimento" do `EXTRAS.md`.
+6. *Fecho.* Mostrar `comparar_cenarios.py` (a tabela acima), `python3 -m unittest discover -s tests` (182 testes OK) e a secção "Regra de conhecimento" do `EXTRAS.md`.
 
 = Falhas e extras: como ligar, desligar e provocar
 
@@ -381,12 +381,23 @@ python3 medir.py --topology cenarios/fig1.json --serve S1:video1 --watch C3:vide
 python3 experiencias.py
 ```
 
+Outras _flags_ de `ott.py sim` e dos observadores (só visualização/simulação):
+
+#table(columns: (auto, 1fr), stroke: 0.4pt + luma(190), inset: 5pt,
+  [`--spread S`], [intervalo entre os arranques dos nós na simulação (omissão 0,5 s)],
+  [`--loss-gestao P`], [perda (0 a 1) nas mensagens com o bootstrapper, para testar a retransmissão do registo],
+  [`--seed N`], [semente do gerador aleatório (resultados reprodutíveis; omissão 1)],
+  [`--restart-at T`], [instante em que o nó morto ressuscita (com `--kill` e `--kill-at`)],
+  [`--timeout S` (`rotas`, `arvore`)], [tempo a esperar pela resposta de cada nó ao pedido de estado (omissão 0,8 s)],
+  [`--ingest-port P`, `--player-port P`], [compatibilidade com a versão anterior: equivalem a `--ingest STREAM:PORTA` (primeira _stream_ de `--serve`) e à porta por omissão do _player_],
+)
+
 Exemplo da saída de `medir.py` (valores reais, Figura 1): 71,1 pacotes/s no total (67,1 de controlo), *0 pacotes ao bootstrapper depois do arranque*, primeiro dado do C3 em 1,23 s e 1,0 s sem dados após a morte do O7.
 
 == Testes automáticos
 
 ```bash
-python3 -m unittest discover -s tests          # 181 testes, ~ 35 s
+python3 -m unittest discover -s tests          # 182 testes, ~ 35 s
 python3 -m unittest tests.test_bye -v          # só os do BYE
 ```
 

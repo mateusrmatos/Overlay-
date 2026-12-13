@@ -23,7 +23,7 @@ Legenda: [B] = melhor forma de fazer um ponto da BASE (conta como qualidade de i
 | B6 | ADVERT inundado com seq + custo acumulado, dedupe, sem reenviar para tras | (e o que o guiao pede) | — | Captura Wireshark: seq+1 de 2 s em 2 s |
 | B7 | Bootstrapper sem estado (tabela estatica nome->vizinhos), nunca calcula rotas | Controlador que calcula tudo | Nao ha rotas otimas globais; em troca sem ponto central de decisao em funcionamento | Auditoria em sim: B so e contactado quando um no fica sem vizinhos |
 | B8 | Replicacao em arvore: uma copia por RAMO | Uma copia por cliente (unicast) | — | 10 ligacoes vs 18 (-44%); S1 emite 10 pkt/s com 1 ou 5 clientes |
-| B9 | Nucleo sem I/O (eventos -> acoes) + simulador determinístico | Testar so no CORE | Mais estrutura; em troca testes repetiveis e achados de bugs | 181 testes na simulacao |
+| B9 | Nucleo sem I/O (eventos -> acoes) + simulador determinístico | Testar so no CORE | Mais estrutura; em troca testes repetiveis e achados de bugs | 182 testes na simulacao |
 | B10| Sem clientes: rotas inativas e 0 trafego de dados | (guiao exige) | — | T23: so ACK/HELLO/ADVERT; teste automatico |
 
 ## B. Extras dentro das etapas do guiao [E]

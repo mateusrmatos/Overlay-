@@ -14,7 +14,7 @@ Pontos unicos de falha no BASE (um so vizinho): C2-O7, C4/C5-O5, C3-O6, C1-O3, S
 
 ## 0. Preparar (uma vez)
 Na VM do CORE:  cd /home/core/Overlay-/TP2/ott && git fetch && git checkout miguel-extras && git pull
-(ou copiar a pasta TP2/ott do Mac). Correr os testes da simulacao:  python3 -m unittest discover -s tests  (181 OK).
+(ou copiar a pasta TP2/ott do Mac). Correr os testes da simulacao:  python3 -m unittest discover -s tests  (182 OK).
 IMPORTANTE: depois de um git pull, reiniciar TODOS os nos (as correcoes sao do lado dos nos, nao so do B).
 
 ## 1. Arrancar (um terminal por no; o CORE abre-os com duplo clique)
@@ -84,7 +84,7 @@ T29 Valores esperados dos cenarios (SIMULACAO: python3 comparar_cenarios.py; 10 
                        O7           10,3 / 1          4,41 / 0     1,00 / 0   (CORE medido: 0,91 s no C5)
                        O2+O7        30,1 sem fim / 1  4,61 / 0     1,10 / 0
                        Base: o O2 e o unico vizinho do S1 (partição real); cliente com 1 vizinho espera 10 s e faz REJOIN. Medido no CORE (denso3): O7 e O5 (acima).
-                       Os restantes (O2, O3, O6, O2+O7) ficam validados pela simulacao (181 testes) e opcionalmente no CORE.
+                       Os restantes (O2, O3, O6, O2+O7) ficam validados pela simulacao (182 testes) e opcionalmente no CORE.
 T30 ABR (opcional; simulacao ja feita: tests/test_abr.py -> desce a SD em 1,3 s com 15% de perda e volta a HD 17 s depois de a perda acabar):
                        num cliente (ex. C1, que ja pede video1): escrever  abr video1 video2  (video1 = "HD", video2 = "SD"; os dois vem do S1).
                        `arvore` -> ver o pai P do cliente. No terminal do P:  ./netem.sh C1 perda 15  -> no C1 aparece  "ABR [video1<->video2]: video1 -> video2 (perda ..% >= 10%)"  em poucos segundos;
@@ -107,4 +107,4 @@ Numeros prontos da simulacao: recuperacao ~1 s com extra vs ~3-4 s sem; HELLO+AC
 failover so reencaminha, a morte so ao fim de 3 s; REJOIN 10.0-10.2 s apos a morte catastrofica.
 Bootstrapper: BASE = 0 contactos sem falhas e so 1-2 quando um cliente perde o unico vizinho; DENSO = 0 em qualquer morte simples ou dupla (O2+O7).
 Copia unica no servidor: 10 pacotes/s com 1 ou 5 clientes; arvore de 10 ligacoes vs 18 em unicast (-44%).
-Testes: 181 na simulacao (ciclo O5<->O6, perdas espurias, latencia subita, cenario denso, no-transit, copia unica, tamanho do datagrama).
+Testes: 182 na simulacao (ciclo O5<->O6, perdas espurias, latencia subita, cenario denso, no-transit, copia unica, tamanho do datagrama).
