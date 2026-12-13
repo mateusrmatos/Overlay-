@@ -65,6 +65,39 @@ class TestContas(unittest.TestCase):
         r = e.resumo("v", 126.0)
         self.assertEqual((r["reinicios"], r["duplicados"], r["perdidos"]), (1, 0, 0))
 
+    def test_servidor_reiniciado_dentro_da_janela_nao_vira_duplicados(self):
+        # caso visto no CORE: servidor ia no frame 380 e foi relancado (numeracao a recomecar de 0, dentro da janela de 1000)
+        e = core.EstatDados()
+        t = 0.0
+        for seq in range(1, 381):
+            e.nota(seq, t)
+            t += 0.1
+        t += 30.0                                   # servidor em baixo / a ser relancado
+        t_volta = t
+        for seq in range(0, 60):
+            e.nota(seq, t)
+            t += 0.1
+        self.assertEqual(e.reinicios, 1)
+        self.assertEqual(e.duplicados, 0)
+        self.assertEqual(e.perdidos, 0)
+        self.assertEqual(e.recebidos, 380 + 60)
+        self.assertAlmostEqual(e.maior_intervalo, 30.1, places=1)   # o silencio ate ao 1.o pacote novo
+
+    def test_repetidos_isolados_continuam_a_ser_duplicados(self):
+        e = core.EstatDados()
+        for i, seq in enumerate(range(1, 101)):
+            e.nota(seq, i * 0.1)
+        t = 10.0
+        for seq in (50, 51, 52, 90, 91):            # poucos repetidos seguidos: nao e reinicio
+            e.nota(seq, t)
+            t += 0.01
+        for seq in range(101, 111):
+            e.nota(seq, t)
+            t += 0.1
+        self.assertEqual(e.duplicados, 5)
+        self.assertEqual(e.reinicios, 0)
+        self.assertEqual(e.recebidos, 110)
+
     def test_buraco_anormal_e_registado(self):
         e = core.EstatDados()
         t = 0.0

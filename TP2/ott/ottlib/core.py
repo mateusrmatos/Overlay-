@@ -216,10 +216,11 @@ class EstatDados:
     escritos quando chega um DATA entregue ao player e lidos pelo comando `stats`; nenhuma decisao do protocolo
     (rotas, failover, mensagens) olha para eles. Usam o numero de sequencia que o DATA ja traz; nao ha caminhos."""
     __slots__ = ("recebidos", "perdidos", "duplicados", "fora_ordem", "reinicios", "ultimo_seq", "ultimo_t",
-                 "media", "maior_intervalo", "buracos", "faltam")
+                 "media", "maior_intervalo", "buracos", "faltam", "run_n", "run_prev", "run_t0")
     JANELA_REINICIO = 1000       # um seq muito atras do ultimo (e que nao faltava) = o servidor reiniciou
     MAX_FALTAM = 1024            # memoria limitada dos seq em falta (para contar chegadas fora de ordem)
     MAX_BURACOS = 5
+    RUN_REINICIO = 10            # 10 "repetidos" seguidos e crescentes = o servidor reiniciou (seq a recomecar de 0)
 
     def __init__(self):
         self.zera()
@@ -230,6 +231,7 @@ class EstatDados:
         self.maior_intervalo = 0.0
         self.buracos = []        # ultimos intervalos anormalmente longos: (instante em que o video voltou, duracao)
         self.faltam = set()
+        self.run_n, self.run_prev, self.run_t0 = 0, None, None
 
     def nota(self, seq, now):
         if self.ultimo_seq is None:
@@ -251,8 +253,22 @@ class EstatDados:
             self.reinicios += 1                        # o servidor recomecou a numeracao
             self.faltam.clear()
         else:
-            self.duplicados += 1
-            return
+            # seq ja visto. Um repetido isolado e duplicado; uma SEQUENCIA crescente de repetidos e um servidor que
+            # reiniciou a numeracao (dentro da janela): reclassifica-os como recebidos.
+            if self.run_prev is not None and seq == self.run_prev + 1:
+                self.run_n += 1
+            else:
+                self.run_n, self.run_t0 = 1, now
+            self.run_prev = seq
+            if self.run_n < self.RUN_REINICIO:
+                self.duplicados += 1
+                return
+            self.reinicios += 1
+            self.faltam.clear()
+            self.duplicados -= self.run_n - 1
+            self.recebidos += self.run_n - 1
+            dt = self.run_t0 - self.ultimo_t              # o silencio foi ate ao 1.o pacote da nova numeracao
+        self.run_n, self.run_prev, self.run_t0 = 0, None, None
         self.recebidos += 1
         self.ultimo_seq, self.ultimo_t = seq, now
         self.maior_intervalo = max(self.maior_intervalo, dt)

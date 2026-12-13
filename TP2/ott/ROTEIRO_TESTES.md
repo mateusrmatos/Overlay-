@@ -14,7 +14,7 @@ Pontos unicos de falha no BASE (um so vizinho): C2-O7, C4/C5-O5, C3-O6, C1-O3, S
 
 ## 0. Preparar (uma vez)
 Na VM do CORE:  cd /home/core/Overlay-/TP2/ott && git fetch && git checkout miguel-extras && git pull
-(ou copiar a pasta TP2/ott do Mac). Correr os testes da simulacao:  python3 -m unittest discover -s tests  (165 OK).
+(ou copiar a pasta TP2/ott do Mac). Correr os testes da simulacao:  python3 -m unittest discover -s tests  (167 OK).
 IMPORTANTE: depois de um git pull, reiniciar TODOS os nos (as correcoes sao do lado dos nos, nao so do B).
 
 ## 1. Arrancar (um terminal por no; o CORE abre-os com duplo clique)
@@ -74,6 +74,17 @@ T27 Ciclos:            python3 -m unittest tests.test_ciclos -v   (simulacao). T
 T28 Comando stats:     num CLIENTE (ex. C3): escrever  stats reset  ; noutro terminal matar o O7 (Ctrl+C) ; depois de o video voltar escrever  stats  ->
                        "maior intervalo" ~ o buraco (comparar com pcap_resumo --buracos), "duplicados=0", "perdidos" = so os do buraco. Repetir com  quit  no O7: maior intervalo ~0,1 s.
                        (So visualizacao: os nos nao reagem ao stats; `stats` so existe/mostra algo em clientes.)
+T29 Valores esperados dos cenarios (SIMULACAO: python3 comparar_cenarios.py; 10 DATA/s; pior buraco em qualquer cliente / contactos ao bootstrapper):
+                       morte        base              denso        denso3
+                       nenhuma      0,10 / 0          0,10 / 0     0,10 / 0
+                       O2           30,1 sem fim / 0  2,41 / 0     1,10 / 0
+                       O3           10,2 / 1          1,01 / 0     0,10 / 0
+                       O5           10,3 / 2          4,41 / 0     2,31 / 0   (CORE medido: 2,33 s no C4)
+                       O6           10,2 / 1          1,00 / 0     0,90 / 0
+                       O7           10,3 / 1          4,41 / 0     1,00 / 0   (CORE medido: 0,91 s no C5)
+                       O2+O7        30,1 sem fim / 1  4,61 / 0     1,10 / 0
+                       Base: o O2 e o unico vizinho do S1 (partição real); cliente com 1 vizinho espera 10 s e faz REJOIN. Medido no CORE (denso3): O7 e O5 (acima).
+                       Os restantes (O2, O3, O6, O2+O7) ficam validados pela simulacao (167 testes) e opcionalmente no CORE.
 T9  Wireshark:         captura no C3 (so tem o vizinho O6): numa shell extra  tcpdump -i any -n -w /home/core/captura_C3.pcap udp port 5000 ;
                        relancar o C3 a meio; depois  python3 pcap_resumo.py /home/core/captura_C3.pcap --topology cenarios/fig1.json [--tudo]
                        (le o .pcap e descodifica HELLO/ACK, ADVERT, ACTIVATE, DATA; ACK diz a que mensagem responde; mostra o maior buraco de DATA)
@@ -92,4 +103,4 @@ Numeros prontos da simulacao: recuperacao ~1 s com extra vs ~3-4 s sem; HELLO+AC
 failover so reencaminha, a morte so ao fim de 3 s; REJOIN 10.0-10.2 s apos a morte catastrofica.
 Bootstrapper: BASE = 0 contactos sem falhas e so 1-2 quando um cliente perde o unico vizinho; DENSO = 0 em qualquer morte simples ou dupla (O2+O7).
 Copia unica no servidor: 10 pacotes/s com 1 ou 5 clientes; arvore de 10 ligacoes vs 18 em unicast (-44%).
-Testes: 165 na simulacao (ciclo O5<->O6, perdas espurias, latencia subita, cenario denso, no-transit, copia unica, tamanho do datagrama).
+Testes: 167 na simulacao (ciclo O5<->O6, perdas espurias, latencia subita, cenario denso, no-transit, copia unica, tamanho do datagrama).
