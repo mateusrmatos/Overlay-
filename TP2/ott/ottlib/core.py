@@ -629,9 +629,9 @@ class Node:
 
     def _enviar_rotas_conhecidas_a(self, acts, v):
         """Quando um vizinho fica vivo, envia-lhe imediatamente as rotas validas conhecidas."""
-        if self.no_transit:                       # cliente (ponta): nunca anuncia rotas, nem a vizinhos novos
-            return
         for r in self.rotas.values():
+            if self.no_transit and not r.local:   # cliente (ponta): nunca anuncia rotas alheias, nem a vizinhos novos
+                continue
             if not r.tem_montante or r.custo == float("inf") or v.name == r.origem or v.name == r.server:
                 continue
             if r.local and (r.seq is None or r.seq == 0):
@@ -1467,7 +1467,7 @@ class Node:
                 and tup[0] != float("inf") and self._srv_fresco(r, tup[2], now)
                 # mesma arvore (mesmo servidor): so alternativas viaveis (DUAL), senao podiamos
                 # escolher um vizinho que recebe o fluxo atraves de nos (ciclo)
-                and (tup[2] != r.server or (tup[0] - self.custo_ligacao(v)) < r.custo)
+                and (tup[2] != r.server or (tup[0] - self.custo_ligacao(v)) < r.fd)
             }
             if validas:
                 origem_antiga = r.origem
@@ -1494,21 +1494,23 @@ class Bootstrapper:
     """Servidor de arranque, SEM ESTADO por no: so le uma tabela estatica (nome -> vizinhos)
     e responde a cada REGISTER."""
 
-    def __init__(self, tabela):
+    def __init__(self, tabela, no_transit=()):
         self.tabela = tabela
+        self.no_transit = frozenset(no_transit)      # configuracao estatica: nos de ponta (clientes)
 
     def start(self, now):
         return [Log(f"bootstrapper pronto; conhece {len(self.tabela)} no(s)")]
 
     def _sugere(self, nome, mortos):
         """Morte catastrofica de `nome`: sugere os vizinhos dos vizinhos mortos (so a tabela estatica;
-        nada fica guardado). Exclui o proprio, os mortos, os que ja eram seus vizinhos e as folhas
-        (nos com um so vizinho, tipicamente clientes, que nao servem de transito)."""
+        nada fica guardado). Exclui o proprio, os mortos, os que ja eram seus vizinhos, os nos de ponta
+        (clientes, --no-transit: nunca anunciam nem reencaminham, logo nao servem de caminho) e as folhas
+        (nos com um so vizinho)."""
         proprios = {n for n, _, _ in self.tabela.get(nome, [])}
         out, vistos = [], set()
         for m in mortos:
             for n, ip, porta in self.tabela.get(m, []):
-                if n == nome or n in mortos or n in proprios or n in vistos:
+                if n == nome or n in mortos or n in proprios or n in vistos or n in self.no_transit:
                     continue
                 if len(self.tabela.get(n, [])) < 2:
                     continue

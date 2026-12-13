@@ -429,7 +429,7 @@ async def _run_node(a, logic, ingest_map):
 
 def cmd_bootstrap(a):
     topo = Topology.load(a.topology)
-    logic = core.Bootstrapper(topo.tabela_vizinhos())
+    logic = core.Bootstrapper(topo.tabela_vizinhos(), no_transit=topo.sem_transito())
     port = a.port or topo.boot_addr[1]
     asyncio.run(runtime.serve(logic, "BOOT", a.bind, port, a.trace))
 

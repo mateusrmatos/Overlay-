@@ -55,7 +55,7 @@ Com BYE o vizinho reencaminha em milissegundos (nao espera os 3 s) e, se ficar i
 | Cenario 1 (S1-O2-C1,C2): arvore | video1 S1>O2>{C1,C2}; video2 so para C2 (quem o pede); o C1 tem a rota do video2 inativa; o S1 envia uma so copia |
 | Cenario 1: C1 sai e volta (Ctrl+C / relancar) | rota do C1 desativada sozinha, o C2 nao e afetado; C1 regressa ao video1 sem intervencao |
 | Cenario 2 (S1-O2-{O3,O7}, O3-O7, C2 no O3, C1 no O7): arvore | O2 central: O3 serve C2, O7 serve C1; ligacao O3-O7 de reserva (O7 recebe direto do O2) |
-| Cenario 2: corte O2->O7 (netem perda 100%) | O7 passa a receber pelo O3 (caminho alternativo); C1 sem video **2.52 s**; C2 e video2 nao afetados; B sem REJOIN: _confirmar_ |
+| Cenario 2: corte O2->O7 (netem perda 100%) | O7 passa a receber pelo O3 (caminho alternativo); C1 sem video **2.52 s**; C2 e video2 nao afetados; B sem REJOIN (esperado: o O7 fica vivo e liga ao O3; simulacao: `tests/test_correcoes_revisao.py`, 0 contactos ao B; no CORE basta ver que o terminal do B nao mostra `REJOIN`) |
 | Cenario 2: fim do corte | O7 volta ao O2; sem buraco na troca (so 1 buraco em 107 s de captura) |
 
 ## Sem clientes e video de ficheiro (T23, T24)

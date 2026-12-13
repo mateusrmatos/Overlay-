@@ -174,8 +174,14 @@ class TestBootstrapper(unittest.TestCase):
                 self.assertEqual(len(entrada), 3)
                 self.assertIsInstance(entrada[0], str)
 
-    def test_so_tem_um_atributo_a_tabela_estatica(self):
-        self.assertEqual(set(vars(self.b)), {"tabela"})
+    def test_so_tem_configuracao_estatica(self):
+        # tabela de vizinhos + papeis (quais nos sao de ponta/clientes): ambos vem do ficheiro de configuracao e
+        # nunca mudam; o segundo e imutavel (frozenset). Nada de rotas, streams, arvore ou nos vivos.
+        self.assertEqual(set(vars(self.b)), {"tabela", "no_transit"})
+        self.assertIsInstance(self.b.no_transit, frozenset)
+        cfg = Topology.load(os.path.join(CEN, "fig1.json"))
+        self.assertEqual(core.Bootstrapper(cfg.tabela_vizinhos(), no_transit=cfg.sem_transito()).no_transit,
+                         frozenset({"C1", "C2", "C3", "C4", "C5"}))
 
     def test_nada_do_que_recebe_fica_guardado(self):
         antes = pickle.dumps(vars(self.b))

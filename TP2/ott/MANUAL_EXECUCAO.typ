@@ -48,7 +48,7 @@ Este manual explica, passo a passo, *como pôr tudo a funcionar* no CORE: prepar
   [`pcap_resumo.py`], [Lê uma captura `.pcap` e descodifica o nosso protocolo (sem Wireshark).],
   [`comparar_cenarios.py`], [Simula base / denso / denso3 e imprime, por morte, o pior buraco e os contactos ao bootstrapper (tabela da secção 7).],
   [`medir.py`, `experiencias.py`], [Medições reprodutíveis na simulação (convergência, _failover_, experiências A/B).],
-  [`tests/`], [167 testes automáticos (simulação).],
+  [`tests/`], [181 testes automáticos (simulação).],
   [`ROTEIRO_TESTES.md`, `RESULTADOS_CORE.md`, `RESULTADOS_AB.md`, `EXTRAS.md`], [Roteiro de testes T1–T24, resultados medidos, experiências A/B e inventário de extras.],
 )
 
@@ -60,7 +60,7 @@ Na VM do CORE, num terminal _normal_ (não de um nó), como utilizador `core`:
 cd /home/core/Overlay-/TP2/ott
 git fetch && git checkout miguel-extras && git pull
 chmod +x lancar.sh video.sh netem.sh          # só se der "permissão negada"
-python3 -m unittest discover -s tests         # deve acabar em "OK" (167 testes)
+python3 -m unittest discover -s tests         # deve acabar em "OK" (181 testes)
 ```
 
 #atencao[Depois de qualquer `git pull` que mude `ottlib/` ou `ott.py`, é preciso *reiniciar todos os nós*. As correções estão do lado dos nós, não só do bootstrapper.]
@@ -148,6 +148,7 @@ Em cada terminal de nó também se escrevem comandos (Enter no fim):
   [`leave <stream>`], [cancelar a subscrição],
   [`switch <stream>`], [trocar de canal mantendo a porta do _player_],
   [`stats [reset]` ★], [só num *cliente*: por _stream_, pacotes recebidos, perdidos, duplicados, fora de ordem, maior intervalo e últimos buracos (usa o nº de sequência dos `DATA`). *Só visualização*: o protocolo nunca lê estes contadores; `stats reset` põe-nos a zero],
+  [`abr <hd> <sd> [porta]` / `abr off` ★], [num cliente: adaptação automática entre duas qualidades (desce para a `sd` com perda ≥ 10 % numa janela de 2 s ou 2,5 s sem pacotes; volta à `hd` depois de 15 s estável, com espera crescente se falhar). Em modo teste serve qualquer par de _streams_ do mesmo servidor, p. ex. `abr video1 video2`],
   [`trace` (`t`)], [ligar/desligar o rastreio de pacotes em direto],
   [`quit` (`q`)], [saída *ordenada*: envia `BYE` aos vizinhos ★. `Ctrl+C` é um _crash_ (sem aviso).],
 )
@@ -239,7 +240,7 @@ O _underlay_ do CORE é sempre o mesmo. Os hosts que um cenário não usa simple
 3. *Morte do O7 (Ctrl+C).* Explicar a escada: métrica, suspeita, CAIU, expiração, REJOIN. No C3 `stats`: o `maior intervalo` é o buraco medido. `arvore` outra vez: continua a ser árvore.
 4. *Isolamento* (opcional, base): matar o vizinho único de um cliente → ao fim de ~10 s aparece o REJOIN no B e o cliente volta. Mostra a morte catastrófica.
 5. *Denso3.* Parar tudo, `TOPO=fig1_denso3 ./lancar.sh B --trace`, relançar todos os nós. Matar o O7 (≈1 s) e o O5 (≈2,3 s); B sem REJOIN. Opcional: O2 e 2 s depois O7.
-6. *Fecho.* Mostrar `comparar_cenarios.py` (a tabela acima), `python3 -m unittest discover -s tests` (167 testes OK) e a secção "Regra de conhecimento" do `EXTRAS.md`.
+6. *Fecho.* Mostrar `comparar_cenarios.py` (a tabela acima), `python3 -m unittest discover -s tests` (181 testes OK) e a secção "Regra de conhecimento" do `EXTRAS.md`.
 
 = Falhas e extras: como ligar, desligar e provocar
 
@@ -286,8 +287,9 @@ O bootstrapper só devia servir no arranque. O nosso extra de "morte catastrófi
   [`--watch STREAM`], [cliente: pede a _stream_ (repetível)],
   [`--ingest STREAM:PORTA`], [servidor em modo vídeo: ingestão FFmpeg local (repetível)],
   [`--player STREAM:PORTA`], [cliente em modo vídeo: entrega ao _player_ local (repetível)],
+  [`--abr HD:SD:PORTA` ★], [cliente: ABR automático entre duas _streams_ (a de alta e a de baixa qualidade) com um só _player_ na porta indicada],
   [`--keepalive` ★], [os dados fazem de _keepalive_ nas arestas ativas (menos `HELLO`, deteção mais rápida). O `lancar.sh` liga-o sempre],
-  [`--no-transit`], [modo folha: não reencaminha `ADVERT` nem tráfego para terceiros (os clientes)],
+  [`--no-transit`], [modo folha: não reencaminha `ADVERT` nem tráfego para terceiros (os clientes). Um servidor que o use continua a anunciar as suas _streams_ locais. O bootstrapper sabe, pela configuração (nós `Cn`), que os clientes não são de trânsito e não os sugere num `REJOIN`],
   [`--sem-rejoin` ★], [desliga o `REJOIN` (ver acima)],
   [`--sem-perda` ★], [experiência A/B: a métrica ignora a perda e usa só o atraso medido],
   [`--sem-estado`], [não abre a porta de estado (`rotas`/`arvore` deixam de funcionar para este nó)],
@@ -384,7 +386,7 @@ Exemplo da saída de `medir.py` (valores reais, Figura 1): 71,1 pacotes/s no tot
 == Testes automáticos
 
 ```bash
-python3 -m unittest discover -s tests          # 167 testes, ~ 35 s
+python3 -m unittest discover -s tests          # 181 testes, ~ 35 s
 python3 -m unittest tests.test_bye -v          # só os do BYE
 ```
 
