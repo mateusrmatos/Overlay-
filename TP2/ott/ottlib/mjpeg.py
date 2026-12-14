@@ -68,11 +68,16 @@ class Remontador:
     - Frames mais antigas do que a ultima entregue sao ignoradas (nao se volta atras).
     - Quando chega um fragmento de uma frame mais nova, as frames pendentes mais antigas
       sao dadas como incompletas (contador `incompletas`).
+    - Se a numeracao recua muito (servidor reiniciado), recomeca (`reinicios`).
     - `saltadas`: frames cujo numero nunca chegou sequer a abrir (perda total) — conta
       os buracos na numeracao entre frames entregues/abertas.
     """
 
     MAX_PENDENTES = 4
+    # Se a numeracao recua mais do que isto (frames), o servidor reiniciou (voltou ao n.o 1) ou a stream passou a vir
+    # de outro servidor: recomeca-se. Sem isto o leitor ignorava tudo como "antigo" ate a numeracao nova ultrapassar
+    # a antiga. 50 frames = 2,5 s a 20 fps, muito mais do que qualquer desordem normal.
+    RECUO_REINICIO = 50
 
     def __init__(self):
         self.pendentes = {}       # n_frame -> {"total": int, "partes": {i: bytes}}
@@ -83,6 +88,7 @@ class Remontador:
         self.saltadas = 0
         self.duplicados = 0
         self.invalidos = 0
+        self.reinicios = 0
 
     def adiciona(self, dados):
         """Devolve o JPEG completo (bytes) quando uma frame fica completa, senao None."""
@@ -91,6 +97,10 @@ class Remontador:
             self.invalidos += 1
             return None
         n, i, total, corpo = p
+        if self.ultima - n > self.RECUO_REINICIO:
+            self.pendentes.clear()
+            self.ultima = self.maior_vista = -1
+            self.reinicios += 1
         if n <= self.ultima:
             self.duplicados += 1
             return None
@@ -128,4 +138,5 @@ class Remontador:
 
     def resumo(self):
         return (f"frames completas={self.completas} incompletas={self.incompletas} "
-                f"saltadas={self.saltadas} duplicados={self.duplicados} invalidos={self.invalidos}")
+                f"saltadas={self.saltadas} duplicados={self.duplicados} invalidos={self.invalidos} "
+                f"reinicios={self.reinicios}")

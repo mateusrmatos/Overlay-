@@ -117,6 +117,31 @@ class TestFragmentacao(unittest.TestCase):
             self.assertIsNone(rem.adiciona(lixo))
         self.assertEqual(rem.invalidos, 5)
 
+    def test_servidor_que_reinicia_a_numeracao_nao_congela_o_leitor(self):
+        fs = frames(10)
+        rem = mjpeg.Remontador()
+        for n in range(1, 201):                          # numeracao ja alta
+            for f in mjpeg.fragmenta(n, fs[n % 10]):
+                rem.adiciona(f)
+        entregues = []
+        for n, jpg in enumerate(fs, 1):                  # o servidor reiniciou: volta a 1
+            for f in mjpeg.fragmenta(n, jpg):
+                g = rem.adiciona(f)
+                if g:
+                    entregues.append(g)
+        self.assertEqual(entregues, fs)
+        self.assertEqual((rem.reinicios, rem.completas), (1, 210))
+
+    def test_desordem_pequena_nao_dispara_reinicio(self):
+        fs = frames(30)
+        rem = mjpeg.Remontador()
+        ordem = list(range(1, 31))
+        ordem[10], ordem[11] = ordem[11], ordem[10]      # troca de duas frames vizinhas
+        for n in ordem:
+            for f in mjpeg.fragmenta(n, fs[n - 1]):
+                rem.adiciona(f)
+        self.assertEqual(rem.reinicios, 0)
+
     def test_memoria_limitada(self):
         rem = mjpeg.Remontador()
         for n in range(1, 200):                  # so o 1.o fragmento de cada frame (nunca completam)

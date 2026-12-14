@@ -141,6 +141,8 @@ async def _mjpeg_loop(rt, stream, caminho, fps):
             if acts:
                 rt.run(acts)
             prox += periodo
+            if prox < loop.time() - 1.0:         # ficou muito atras (maquina lenta): nao envia rajadas para compensar
+                prox = loop.time()
             await asyncio.sleep(max(0.0, prox - loop.time()))
         if n == 0:
             raise SystemExit(f"erro: {caminho} nao tem frames .Mjpeg validas")
