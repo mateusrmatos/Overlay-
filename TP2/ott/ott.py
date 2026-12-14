@@ -27,7 +27,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from ottlib import core, estado, runtime, wire   # noqa: E402
+from ottlib import core, estado, mjpeg, runtime, wire   # noqa: E402
 from ottlib.sim import Sim                  # noqa: E402
 from ottlib.topology import Topology        # noqa: E402
 
@@ -58,6 +58,24 @@ def parse_node_stream(s):
     if not sep:
         raise argparse.ArgumentTypeError(f"formato invalido {s!r}: use NO:STREAM, ex. S1:video1")
     return node_name(no), node_name(stream)
+
+
+def parse_mjpeg(s):
+    """Formato STREAM:FICHEIRO[:FPS] para --mjpeg (o ficheiro pode ter ':' no fim so se FPS for numerico)."""
+    stream, sep, resto = s.partition(":")
+    if not sep or not resto:
+        raise argparse.ArgumentTypeError("formato esperado STREAM:FICHEIRO[:FPS]")
+    fps = 20.0
+    cam, sep2, ult = resto.rpartition(":")
+    if sep2:
+        try:
+            fps = float(ult)
+            resto = cam
+        except ValueError:
+            pass
+    if fps <= 0:
+        raise argparse.ArgumentTypeError("FPS tem de ser > 0")
+    return node_name(stream), resto, fps
 
 
 def parse_stream_port(s):
@@ -106,6 +124,26 @@ class _IngestProtocol(asyncio.DatagramProtocol):
         self.rt.logic.enviar_dados(acts, self.stream_name, payload=data)
         if acts:
             self.rt.run(acts)
+
+
+async def _mjpeg_loop(rt, stream, caminho, fps):
+    """Estrategia 1: le o .Mjpeg do livro, fragmenta cada frame e injeta-a como DATA (em ciclo)."""
+    n = 0
+    periodo = 1.0 / fps
+    loop = asyncio.get_running_loop()
+    prox = loop.time()
+    while True:
+        for jpg in mjpeg.le_frames(caminho):
+            n += 1
+            acts = []
+            for frag in mjpeg.fragmenta(n, jpg, core.MAX_PAYLOAD):
+                rt.logic.enviar_dados(acts, stream, payload=frag)
+            if acts:
+                rt.run(acts)
+            prox += periodo
+            await asyncio.sleep(max(0.0, prox - loop.time()))
+        if n == 0:
+            raise SystemExit(f"erro: {caminho} nao tem frames .Mjpeg validas")
 
 
 # ------------------------------------------------------------------ consola interativa (stdin)
@@ -382,8 +420,9 @@ def _handle_node_cmd(rt, line):
     rt.say(f"comando desconhecido: {cmd!r} (escreve 'help' para ver a lista)")
 
 
-async def _run_node(a, logic, ingest_map):
+async def _run_node(a, logic, ingest_map, mjpeg_map=None):
     ingest_transports = []
+    mjpeg_tasks = []
     status_task = None
     status_path = f"/tmp/ott_status_{a.name}.txt"
 
@@ -409,6 +448,9 @@ async def _run_node(a, logic, ingest_map):
             ingest_transports.append(tr)
             print(f"[{a.name}] Ingestao FFmpeg ativa em 127.0.0.1:{port} -> stream '{stream_name}'",
                   flush=True)
+        for stream_name, caminho, fps in (mjpeg_map or []):
+            mjpeg_tasks.append(asyncio.create_task(_mjpeg_loop(rt, stream_name, caminho, fps)))
+            print(f"[{a.name}] Mjpeg ativo: {caminho} a {fps:g} fps -> stream '{stream_name}'", flush=True)
         status_task = asyncio.create_task(_status_loop(rt))
         if sys.stdin is not None and sys.stdin.isatty():
             print(f"[{a.name}] Consola interativa ativa (escreve 'help' + Enter)", flush=True)
@@ -423,6 +465,8 @@ async def _run_node(a, logic, ingest_map):
     finally:
         if status_task is not None:
             status_task.cancel()
+        for t in mjpeg_tasks:
+            t.cancel()
         for tr in ingest_transports:
             tr.close()
 
@@ -447,6 +491,16 @@ def cmd_node(a):
             )
         ingest_map[stream] = port
         used_ingest_ports[port] = stream
+        if stream not in streams:
+            streams.append(stream)
+
+    # Estrategia 1: --mjpeg STREAM:FICHEIRO[:FPS] (le o ficheiro e injeta frames fragmentadas)
+    mjpeg_map = list(a.mjpeg)
+    for stream, caminho, _ in mjpeg_map:
+        if stream in ingest_map:
+            raise SystemExit(f"erro: a stream {stream} tem --ingest e --mjpeg ao mesmo tempo")
+        if not os.path.isfile(caminho):
+            raise SystemExit(f"erro: ficheiro Mjpeg nao encontrado: {caminho}")
         if stream not in streams:
             streams.append(stream)
 
@@ -487,7 +541,7 @@ def cmd_node(a):
         data_interval=a.data_interval,
         player_addr=player_addr,
         player_addrs=player_addrs,
-        ingested_streams=ingest_map.keys(),
+        ingested_streams=set(ingest_map) | {m[0] for m in mjpeg_map},
         abr_pairs=abr_pairs,
         keepalive_dados=a.keepalive,
         no_transit=a.no_transit,
@@ -507,7 +561,7 @@ def cmd_node(a):
     if player_addr and any(s not in player_addrs for s in watch):
         print(f"[{a.name}] Saida de video por omissao ativa em {player_addr[0]}:{player_addr[1]}", flush=True)
 
-    asyncio.run(_run_node(a, logic, ingest_map))
+    asyncio.run(_run_node(a, logic, ingest_map, mjpeg_map))
 
 
 def _consulta_nos(a):
@@ -593,6 +647,9 @@ def main():
                    help="nome de stream que este cliente quer consumir (pode repetir-se)")
     n.add_argument("--ingest", action="append", default=[], type=parse_stream_port,
                    help="STREAM:PORTA para ingestao FFmpeg local (pode repetir-se, ex. canal_hd:8888)")
+    n.add_argument("--mjpeg", action="append", default=[], type=parse_mjpeg,
+                   help="Estrategia 1: STREAM:FICHEIRO[:FPS] le um .Mjpeg do livro (omissao 20 fps, em ciclo) "
+                        "e envia cada frame fragmentada em DATA (ex. video1:media/movie.Mjpeg)")
     n.add_argument("--player", action="append", default=[], type=parse_stream_port,
                    help="STREAM:PORTA para entregar video ao player local (pode repetir-se, ex. canal_hd:9999)")
     n.add_argument("--abr", action="append", default=[], type=parse_abr_spec,
