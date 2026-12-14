@@ -492,6 +492,9 @@ def cmd_node(a):
         keepalive_dados=a.keepalive,
         no_transit=a.no_transit,
         rejoin=not a.sem_rejoin,
+        poison=not a.sem_custo_infinito,
+        hist_abs_ms=a.hist_abs_ms,
+        rejoin_alargado=not a.sem_rejoin_alargado,
         loss_aware=not a.sem_perda,
     )
     if a.no_transit:
@@ -603,6 +606,12 @@ def main():
                    help="nao abre o servidor de estado (porta overlay+100); SIGUSR1 mostra a tabela de rotas")
     n.add_argument("--keepalive", action="store_true",
                    help="extra: os dados fazem de keepalive nas arestas ativas (menos HELLO, falha detetada mais depressa)")
+    n.add_argument("--sem-custo-infinito", action="store_true",
+                   help="desliga o extra ADVERT com custo infinito (o no perde a rota em silencio)")
+    n.add_argument("--hist-abs-ms", type=float, default=core.HIST_ABS_MS,
+                   help="extra: margem absoluta da histerese em ms (0 = so os 15%% relativos)")
+    n.add_argument("--sem-rejoin-alargado", action="store_true",
+                   help="REJOIN so no isolamento total (nao tambem com vizinhos vivos mas sem rota)")
     n.add_argument("--sem-rejoin", action="store_true",
                    help="desliga o extra da morte catastrofica (pedir vizinhos novos ao bootstrapper)")
     n.add_argument("--sem-perda", action="store_true",

@@ -48,9 +48,13 @@ class TestABR(unittest.TestCase):
         (t1, x1), (t2, x2) = trocas
         self.assertIn("hd -> sd", x1)
         self.assertIn("perda", x1)
-        self.assertLess(t1 - T_PERDA, 3.0)                        # reage em poucos segundos
+        # a perda e medida em janelas de 2 s sobre amostras aleatorias: com 15 % reage na 1.a janela (1,3 s) ou, com
+        # menos sorte, na 2.a ou 3.a (3,3 / 5,3 s). Em 12 sementes: 1,3 s a 7,3 s, mediana 3,3 s. Aqui: no maximo 8 s.
+        self.assertLess(t1 - T_PERDA, 8.0)
         self.assertIn("sd -> hd", x2)
-        self.assertGreaterEqual(t2 - T_FIM_PERDA, 15.0)           # espera inicial de 15 s em SD estavel
+        # espera inicial de 15 s em SD estavel. Pode ate subir antes de a perda acabar se, entretanto, o C1 mudar de
+        # pai para um caminho sem perda (a metrica penaliza a perda): o que conta e o SD ter estado estavel 15 s.
+        self.assertGreaterEqual(t2 - t1, 15.0)
         self.assertLess(t2 - T_FIM_PERDA, 25.0)
 
 

@@ -44,6 +44,7 @@ DATA_INTERVAL = 1.0
 DEFAULT_LINK_COST_MS = 100.0   # custo temporario antes da primeira sonda medir o SRTT
 MIN_LINK_COST_MS = 0.5         # piso minimo (evita custo 0 em ligacoes locais sem atraso)
 ROUTE_HYSTERESIS = 0.15        # so troca de origem se a alternativa for >= 15% mais rapida
+HIST_ABS_MS = 1.0               # ... E pelo menos 1 ms mais rapida (extra: com custos de ~1 ms o ruido de decimas de ms vencia os 15%)
 
 # Extra ABR (Adaptive Bitrate por pares HD <-> SD no cliente)
 ABR_WINDOW = 2.0               # janela de medicao de perda (s)
@@ -167,9 +168,11 @@ class Rota:
 
     @custo.setter
     def custo(self, v):
-        # FD so desce enquanto a rota existe; recomeca quando a rota se perde (custo infinito)
+        # FD so desce. Quando a rota se perde (custo infinito) a FD MANTEM-SE: so recomeca quando um anuncio
+        # fresco adota uma rota nova (atualizar_rota). Se recomecasse logo na perda, no mesmo instante qualquer
+        # alternativa obsoleta (de um vizinho que afinal depende de nos) passava por "viavel" e formava-se um ciclo.
         self._custo = v
-        self.fd = float("inf") if v == float("inf") else min(self.fd, v)
+        self.fd = min(self.fd, v)
 
     @property
     def server(self):
@@ -295,7 +298,7 @@ class Node:
                  keepalive_dados=False, tick_interval=None, active_hello_interval=10.0,
                  refresh_interval=3.0, silence_factor=4.0, silence_min=0.5, silence_confirm=0.3,
                  no_transit=False, rejoin=True, rejoin_confirm=REJOIN_CONFIRM,
-                 loss_aware=True):
+                 loss_aware=True, poison=True, hist_abs_ms=HIST_ABS_MS, rejoin_alargado=True):
         self.name = name
         self.boot_addr = tuple(boot_addr)
         self.hello_interval, self.dead_after = hello_interval, dead_after
@@ -322,6 +325,12 @@ class Node:
         self.rejoin = bool(rejoin)      # extra: morte catastrofica -> pede vizinhos novos ao bootstrapper
         self._rejoin_ultimo = None
         self.rejoin_confirm = rejoin_confirm
+        self.poison = bool(poison)                # extra: ADVERT com custo infinito quando se perde o caminho
+        self.hist_abs_ms = hist_abs_ms            # extra: margem absoluta (ms) da histerese
+        self.rejoin_alargado = bool(rejoin_alargado)   # extra: REJOIN tambem com vizinhos vivos mas sem rota
+        self._origem_vista = {}                   # stream -> origem ja comunicada pelo veneno inverso
+        self._sem_rota_desde = None               # instante em que ficou sem rota para uma stream de que precisa
+        self._sem_rota_pediu = False              # ja pediu vizinhos neste episodio (so uma vez)
         self._isolado_desde = None      # instante do ultimo sinal de vida quando ficamos sem vizinhos vivos
         self.saindo = False             # True depois do BYE: o no fica calado ate o processo terminar
         self.state = INIT
@@ -439,6 +448,7 @@ class Node:
                 handler(acts, now, src, mid, payload)
         except wire.WireError as e:
             acts.append(Log(f"datagrama invalido de {src[0]}: {e}"))
+        self._veneno_inverso(acts)
         return acts
 
     def on_timer(self, now, key):
@@ -453,6 +463,7 @@ class Node:
             self._on_advert_timer(acts, now)
         elif key[0] == "data":
             self._on_data_timer(acts, now)
+        self._veneno_inverso(acts)
         return acts
 
     # ------------------------------------------------------------ retransmissao
@@ -568,11 +579,61 @@ class Node:
             acts.append(Log(f"ADVERT de {v.name} ({src[0]}): vizinho vivo"))
         v.last_heard = now
 
+        if cost == float("inf"):                 # extra: o vizinho diz que ja nao tem caminho
+            self._on_advert_infinito(acts, now, v, stream, server, seq)
+            return
+
         melhorou = self.atualizar_rota(acts, stream, server, v.name, cost, seq, now=now)
         if stream in self.desejadas:
             self.pedir_stream(acts, stream)
         if melhorou:
             self._propagar_advert(acts, self.rotas[stream], exceto=v.name)
+
+    def _on_advert_infinito(self, acts, now, v, stream, server, seq):
+        """Extra (ADVERT com custo infinito): o vizinho `v` perdeu o caminho para (stream, server) e di-lo logo, em vez
+        de ficar calado. Larga-se a alternativa `v` e, se `v` era a origem, faz-se o failover ja, sem esperar pelos
+        temporizadores (suspeita 1 s, CAIU 3 s, rota expira 6 s). Nao desfaz uma rota mais recente: ignora-se se ja
+        temos de `v` um anuncio com seq mais recente. So se fala de custo (numero), nunca de caminhos."""
+        r = self.rotas.get(stream)
+        if r is None or r.local or server == self.name:
+            return
+        alt = r.alternativas.get(v.name)
+        if alt is not None and alt[2] == server and not _seq_mais_recente(alt[1], seq):
+            del r.alternativas[v.name]
+        if r.origem != v.name or r.server != server:
+            return
+        if r.seq is not None and _seq_mais_recente(r.seq, seq):
+            return
+        tinha_jusante = r.tem_jusante
+        acts.append(Log(f"{v.name} anunciou custo infinito para {stream} (ja nao tem caminho): reencaminho ja"))
+        self._failover_rota(acts, r, v.name, now, motivo=" [custo infinito]")
+        if tinha_jusante and r.origem is not None:
+            self._enviar_controlo_rota(acts, wire.T_DEACTIVATE, v.name, stream)
+
+    def _veneno_inverso(self, acts):
+        """Extra (veneno inverso): quando este no passa a depender de um vizinho X para uma stream, diz-lhe logo custo
+        infinito para ela. Assim X apaga a alternativa 'este no' (obsoleta: agora ate depende dele) e nunca a escolhe
+        num failover, o que de outra forma deixava dois ou tres nos escolherem-se uns aos outros (ciclo de rotas
+        fantasma) quando o servidor fica isolado. Uma so mensagem por mudanca de origem."""
+        if not self.poison or self.no_transit:
+            return
+        for r in self.rotas.values():
+            o = r.origem if (not r.local and r.custo != float("inf")) else None
+            if o == self._origem_vista.get(r.stream):
+                continue
+            self._origem_vista[r.stream] = o
+            v = self.vizinhos.get(o) if o is not None else None
+            if v is not None and v.alive and r.server is not None and r.seq is not None:
+                self._send(acts, v.addr, wire.enc_advert(self._new_id(), r.stream, r.server, r.seq, float("inf")))
+
+    def _envenenar(self, acts, r):
+        """Extra: este no perdeu o caminho para (stream, server): anuncia custo infinito aos vizinhos vivos para
+        que larguem ja esta rota (e a propaguem ao seu lado se tambem ficarem sem alternativa)."""
+        if not self.poison or self.no_transit or r.server is None or r.seq is None:
+            return
+        for v in self.vizinhos.values():
+            if v.alive:
+                self._send(acts, v.addr, wire.enc_advert(self._new_id(), r.stream, r.server, r.seq, float("inf")))
 
     def _on_activate(self, acts, now, src, mid, payload):
         """Recebe pedido de ativacao de um vizinho a jusante e confirma com ACK (idempotente)."""
@@ -906,6 +967,7 @@ class Node:
         self._expirar_destinos(acts, now)
         self._expirar_rotas(acts, now)
         self._verifica_catastrofe(acts, now)        # isolado e o bootstrapper nao respondeu: volta a pedir
+        self._verifica_sem_rota(acts, now)
         if self.abr_regras:
             self._abr_avaliar(acts, now)
 
@@ -1093,6 +1155,38 @@ class Node:
         self._send_reliable(acts, self.boot_addr, mid, wire.enc_rejoin(mid, self.name, mortos),
                             REJOIN_RTO0, REJOIN_RTO_MAX, REJOIN_TRIES, "REJOIN")
 
+    def _verifica_sem_rota(self, acts, now):
+        """Extra (REJOIN alargado): ha vizinhos vivos mas NENHUM deles da caminho para uma stream de que este no
+        precisa (tem interessados a jusante) ha mais de `rejoin_confirm` s, e ja ha vizinhos mortos: pede vizinhos
+        novos ao bootstrapper, UMA vez por episodio. Mesma mensagem (REJOIN) e mesma resposta do isolamento total;
+        o bootstrapper continua sem estado e sem saber de rotas. Se o no estiver totalmente isolado, trata-o
+        _verifica_catastrofe. `rejoin=False` (--sem-rejoin) desliga as duas formas."""
+        if not self.rejoin or not self.rejoin_alargado or self.state != JOINED:
+            return
+        faltam = [r for r in self.rotas.values() if (not r.local) and r.tem_jusante and r.origem is None]
+        if not faltam:
+            self._sem_rota_desde = None
+            self._sem_rota_pediu = False
+            return
+        if self._sem_rota_desde is None:
+            self._sem_rota_desde = now
+        if self._sem_rota_pediu or now - self._sem_rota_desde < self.rejoin_confirm:
+            return
+        mortos = sorted(n for n, v in self.vizinhos.items() if not v.alive)
+        if not mortos or not any(v.alive for v in self.vizinhos.values()):
+            return
+        if any(p.kind == "REJOIN" for p in self.pending.values()):
+            return
+        if self._rejoin_ultimo is not None and now - self._rejoin_ultimo < REJOIN_COOLDOWN:
+            return
+        self._rejoin_ultimo = now
+        self._sem_rota_pediu = True
+        mid = self._new_id()
+        acts.append(Log(f"SEM ROTA ha {now - self._sem_rota_desde:.0f} s para {', '.join(sorted(r.stream for r in faltam))} "
+                        f"(vizinhos vivos sem caminho; mortos: {', '.join(mortos)}); peco vizinhos novos ao bootstrapper"))
+        self._send_reliable(acts, self.boot_addr, mid, wire.enc_rejoin(mid, self.name, mortos),
+                            REJOIN_RTO0, REJOIN_RTO_MAX, REJOIN_TRIES, "REJOIN")
+
     def _on_rejoin_reply(self, acts, now, entries):
         novos = [(n, ip, port) for n, ip, port in entries if n not in self.vizinhos or not self.vizinhos[n].alive]
         acts.append(Log("bootstrapper sugeriu: " + (", ".join(f"{n}@{ip}" for n, ip, _ in entries) or "(nada)")))
@@ -1122,10 +1216,10 @@ class Node:
         return base_ms * fator + LOSS_PENALTY_MS * v.loss
 
     def _melhor_com_histerese(self, novo_custo, custo_atual):
-        """Evita oscilacoes por ruido: exige que a nova rota seja melhor pelo menos na margem de histerese."""
+        """Evita oscilacoes por ruido: a nova rota tem de ser melhor pelo menos na margem relativa (15%) E na absoluta (ms)."""
         if custo_atual == float("inf"):
             return True
-        return novo_custo < custo_atual * (1.0 - self.hysteresis)
+        return novo_custo < custo_atual * (1.0 - self.hysteresis) and (custo_atual - novo_custo) >= self.hist_abs_ms
 
     def _srv_fresco(self, r, srv, now):
         info = r.seq_por_srv.get(srv)
@@ -1308,6 +1402,8 @@ class Node:
             r.last_updated = now
             r.origem = vizinho_origem
             r.custo = novo_custo
+            if origem_antiga is None:
+                r.fd = novo_custo              # rota perdida e recuperada por anuncio fresco: FD recomeca
 
             if eh_mesma_origem:
                 self._promover_melhor_alternativa(acts, r, now, f"soft failover por degradacao (seq={seq})")
@@ -1335,6 +1431,8 @@ class Node:
             r.origem = vizinho_origem
             r.custo = novo_custo
             r.last_updated = now
+            if origem_antiga is None:
+                r.fd = novo_custo
             r.alternativas.pop(vizinho_origem, None)
             acts.append(Log(f"melhor rota encontrada para {stream} via {vizinho_origem} (custo {novo_custo:.1f})"))
             if tinha_jusante and vizinho_origem != origem_antiga:
@@ -1422,8 +1520,11 @@ class Node:
             acts.append(Log(f"rota {r.stream}: {perdida} suspeito mas sem alternativa viavel; mantenho-o como "
                             f"origem (aceito logo um anuncio mais recente de outro vizinho){motivo}"))
             return False
+        tinha_rota = r.custo != float("inf")
         r.origem, r.custo = None, float("inf")
         acts.append(Log(f"rota {r.stream} perdeu a origem {perdida} e nao tem alternativas!{motivo}"))
+        if tinha_rota:
+            self._envenenar(acts, r)
         return False
 
     def _reencaminhar_suave(self, acts, now, v):
@@ -1481,6 +1582,8 @@ class Node:
                         self._enviar_controlo_rota(acts, wire.T_DEACTIVATE, origem_antiga, r.stream)
                 self._propagar_advert(acts, r, exceto=melhor_v)
             else:
+                if r.custo != float("inf"):
+                    self._envenenar(acts, r)
                 r.seq = None
                 r.alternativas.clear()
                 r.origem, r.custo = None, float("inf")
