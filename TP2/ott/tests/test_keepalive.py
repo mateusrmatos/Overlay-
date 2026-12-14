@@ -2,7 +2,6 @@
 
     cd ott && python3 -m unittest discover -s tests -v
 """
-import collections
 import os
 import sys
 import unittest

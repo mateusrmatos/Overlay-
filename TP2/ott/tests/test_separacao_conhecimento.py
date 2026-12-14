@@ -8,7 +8,6 @@
    estado local de cada no e nunca volta a nenhum no. Chama-la nao altera o comportamento da rede.
 """
 import ast
-import copy
 import inspect
 import os
 import pickle

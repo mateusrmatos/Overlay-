@@ -73,7 +73,6 @@ class TestContas(unittest.TestCase):
             e.nota(seq, t)
             t += 0.1
         t += 30.0                                   # servidor em baixo / a ser relancado
-        t_volta = t
         for seq in range(0, 60):
             e.nota(seq, t)
             t += 0.1

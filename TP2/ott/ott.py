@@ -254,8 +254,8 @@ def _handle_node_cmd(rt, line):
     if cmd in ("status", "s"):
         desej = ",".join(sorted(logic.desejadas)) or "-"
         modo = "keepalive-dados" if logic.keepalive_dados else "baseline"
-        nt = " no-transit=ON" if getattr(logic, "no_transit", False) else ""   # <--- NOVO
-        rt.say(f"estado={logic.state} metrica={logic.metric} modo={modo}{nt} " # <--- NOVO
+        nt = " no-transit=ON" if getattr(logic, "no_transit", False) else ""
+        rt.say(f"estado={logic.state} metrica={logic.metric} modo={modo}{nt} "
                f"trace={'ON' if rt.trace else 'OFF'} desejadas=[{desej}]")
         _print_vizinhos(rt)
         _print_rotas(rt)
@@ -490,11 +490,11 @@ def cmd_node(a):
         ingested_streams=ingest_map.keys(),
         abr_pairs=abr_pairs,
         keepalive_dados=a.keepalive,
-        no_transit=a.no_transit,                                               # <--- NOVO
+        no_transit=a.no_transit,
         rejoin=not a.sem_rejoin,
         loss_aware=not a.sem_perda,
     )
-    if a.no_transit:                                                           # <--- NOVO
+    if a.no_transit:
         print(f"[{a.name}] Modo no-transit ativo (nao reencaminha ADVERT de terceiros)", flush=True)
     for hd, sd, port in a.abr:
         print(f"[{a.name}] ABR ativo: '{hd}' <-> '{sd}' no player local 127.0.0.1:{port}", flush=True)
@@ -607,7 +607,7 @@ def main():
                    help="desliga o extra da morte catastrofica (pedir vizinhos novos ao bootstrapper)")
     n.add_argument("--sem-perda", action="store_true",
                    help="experiencia A/B: a metrica ignora a perda de pacotes (so atraso medido)")
-    n.add_argument("--no-transit", action="store_true",                        # <--- NOVO
+    n.add_argument("--no-transit", action="store_true",
                    help="modo cliente/folha: nao reencaminha ADVERT nem trafego para outros vizinhos")
     n.add_argument("--data-interval", type=float, default=1.0,
                    help="servidor: intervalo entre pacotes DATA de teste (s)")

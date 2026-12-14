@@ -23,9 +23,9 @@ HELLO_RTO0, HELLO_RTO_MAX, HELLO_TRIES = 0.2, 4.0, 5
 CTRL_RTO0, CTRL_RTO_MAX, CTRL_TRIES = 0.3, 1.5, 4     # retransmissao de ACTIVATE/DEACTIVATE
 REJOIN_RTO0, REJOIN_RTO_MAX, REJOIN_TRIES = 0.5, 4.0, 6   # pedido ao bootstrapper numa morte catastrofica
 REJOIN_COOLDOWN = 20.0         # s: depois de pedir, so volta a pedir passado este tempo
-REJOIN_CONFIRM = 10.0          # s de silencio total antes de pedir ao bootstrapper: se o vizinho volta a dar sinal
-MAX_PAYLOAD = 1400   # bytes de media por pacote DATA: com os cabecalhos (~30 B) cabe nos 1500 B de MTU, sem fragmentacao IP
+REJOIN_CONFIRM = 10.0          # s de silencio total antes de pedir ao bootstrapper; se o vizinho volta a dar sinal
                                # (latencia, nao morte) nunca se contacta o bootstrapper
+MAX_PAYLOAD = 1400             # bytes maximos de payload por DATA: com os cabecalhos (~30 B) cabe nos 1500 B de MTU, sem fragmentacao IP
 
 HELLO_INTERVAL, HELLO_DEAD_AFTER = 1.0, 3.0
 RTT_ALPHA = 0.125
@@ -137,7 +137,7 @@ class Rota:
     __slots__ = (
         "stream", "_server", "origem", "_custo", "fd", "seq", "last_updated",
         "destinos", "alternativas", "seq_por_srv", "local", "consumo_local",
-        "frames_enviadas", "descartadas_tamanho", "frames_recebidas", "ultima_frame", "visto", "suspeita_de",
+        "frames_enviadas", "descartadas_tamanho", "frames_recebidas", "visto", "suspeita_de",
     )
 
     def __init__(self, stream, server, origem, custo, seq, now=0.0, local=False):
@@ -158,7 +158,6 @@ class Rota:
         self.frames_enviadas = 0
         self.descartadas_tamanho = 0
         self.frames_recebidas = 0
-        self.ultima_frame = None
         self.visto = {}           # destino -> instante do ultimo ACTIVATE (soft state)
         self.suspeita_de = None   # origem atual sob suspeita (mantida: sem alternativa viavel)
 
@@ -296,7 +295,7 @@ class Node:
                  keepalive_dados=False, tick_interval=None, active_hello_interval=10.0,
                  refresh_interval=3.0, silence_factor=4.0, silence_min=0.5, silence_confirm=0.3,
                  no_transit=False, rejoin=True, rejoin_confirm=REJOIN_CONFIRM,
-                 loss_aware=True):   # <--- NOVO
+                 loss_aware=True):
         self.name = name
         self.boot_addr = tuple(boot_addr)
         self.hello_interval, self.dead_after = hello_interval, dead_after
@@ -319,7 +318,7 @@ class Node:
         self.metric = metric
         self.loss_aware = bool(loss_aware)   # False = metrica so com atraso (experiencia A/B: --sem-perda)
         self.hysteresis = hysteresis
-        self.no_transit = bool(no_transit)                                # <--- NOVO
+        self.no_transit = bool(no_transit)
         self.rejoin = bool(rejoin)      # extra: morte catastrofica -> pede vizinhos novos ao bootstrapper
         self._rejoin_ultimo = None
         self.rejoin_confirm = rejoin_confirm
@@ -435,7 +434,7 @@ class Node:
                 wire.T_BYE: self._on_bye,
             }.get(tipo)
             if handler is None:
-                acts.append(Log(f"ignorei {wire.nome_do_tipo(tipo)} de {src[0]} (ainda nao implementado)"))
+                acts.append(Log(f"ignorei {wire.nome_do_tipo(tipo)} de {src[0]} (tipo sem tratamento neste no)"))
             else:
                 handler(acts, now, src, mid, payload)
         except wire.WireError as e:
@@ -494,7 +493,7 @@ class Node:
             return
         entries = wire.dec_neighbours(payload)
         self.state = JOINED
-        acts.append(Log(f"JOINED; vizinhos: " + (", ".join(f"{n}@{ip}" for n, ip, _ in entries) or "(nenhum)")))
+        acts.append(Log("JOINED; vizinhos: " + (", ".join(f"{n}@{ip}" for n, ip, _ in entries) or "(nenhum)")))
         if not entries:
             acts.append(Log(f"AVISO: JOINED sem vizinhos. O bootstrapper conhece o nome {self.name!r}? "
                             f"Tem de ser igual ao do cenario, maiusculas incluidas."))
@@ -617,8 +616,8 @@ class Node:
     def _propagar_advert(self, acts, r, exceto=None):
         """Inundacao controlada (Split Horizon): envia ADVERT com o custo deste no a todos os
         vizinhos vivos, exceto a quem enviou (`exceto`), a propria origem atual e ao servidor."""
-        if self.no_transit and not r.local:                               # <--- NOVO
-            return                                                        # <--- NOVO
+        if self.no_transit and not r.local:
+            return
         if not r.tem_montante or r.seq is None or r.custo == float("inf"):
             return
         for v in self.vizinhos.values():
@@ -674,7 +673,6 @@ class Node:
                 self._send(acts, v.addr, wire.enc_data(mid, stream, frame_seq, payload))
         if r.consumo_local:
             r.frames_recebidas += 1
-            r.ultima_frame = frame_seq
             p_addr = self._player_para(stream)
             if p_addr is not None:
                 acts.append(Send(p_addr, payload))
@@ -696,7 +694,6 @@ class Node:
             return
 
         r.frames_recebidas += 1
-        r.ultima_frame = frame_seq
 
         # Reencaminhamento Multicast para todos os vizinhos a jusante que pediram a stream
         for dst_nome in sorted(r.destinos):
