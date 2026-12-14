@@ -1,5 +1,5 @@
 // Manual de execução — TP2 ESR (overlay OTT)
-#set document(title: "Manual de execução — TP2 ESR", author: "Miguel Páscoa")
+#set document(title: "Manual de execução — TP2 ESR", author: ("Miguel Páscoa", "Mateus Matos"))
 #set page(paper: "a4", margin: (x: 2.2cm, y: 2.3cm), numbering: "1", footer: context [
   #set text(8pt, fill: luma(110))
   ESR TP2 · PL4 · Grupo 42 · Manual de execução #h(1fr) #counter(page).display()
@@ -26,7 +26,7 @@
   #v(0.2cm)
   #text(14pt)[TP2 — Serviço de entrega multimédia _overlay_ OTT]
   #v(0.7cm)
-  Miguel Páscoa (nº 64007) · Grupo 42 · Turno PL4
+  Miguel Páscoa (nº 64007) · Mateus Matos (PG64006) · Grupo 42 · Turno PL4
 ]
 #v(1.2cm)
 
@@ -46,8 +46,9 @@ Este manual explica, passo a passo, *como pôr tudo a funcionar* no CORE: prepar
   [`netem.sh`], [Injeta latência ou perda numa ligação (para testes de falha no CORE).],
   [`cenarios/`], [Tabelas do bootstrapper (`fig1.json`, `fig1_denso.json`, `cenario1_core.json`, `cenario2_core.json`), o XML do CORE e os ficheiros de arestas do _overlay_.],
   [`pcap_resumo.py`], [Lê uma captura `.pcap` e descodifica o nosso protocolo (sem Wireshark).],
+  [`comparar_cenarios.py`], [Simula base / denso / denso3 e imprime, por morte, o pior buraco e os contactos ao bootstrapper (tabela da secção 7).],
   [`medir.py`, `experiencias.py`], [Medições reprodutíveis na simulação (convergência, _failover_, experiências A/B).],
-  [`tests/`], [133 testes automáticos (simulação).],
+  [`tests/`], [182 testes automáticos (simulação).],
   [`ROTEIRO_TESTES.md`, `RESULTADOS_CORE.md`, `RESULTADOS_AB.md`, `EXTRAS.md`], [Roteiro de testes T1–T24, resultados medidos, experiências A/B e inventário de extras.],
 )
 
@@ -59,7 +60,7 @@ Na VM do CORE, num terminal _normal_ (não de um nó), como utilizador `core`:
 cd /home/core/Overlay-/TP2/ott
 git fetch && git checkout miguel-extras && git pull
 chmod +x lancar.sh video.sh netem.sh          # só se der "permissão negada"
-python3 -m unittest discover -s tests         # deve acabar em "OK" (133 testes)
+python3 -m unittest discover -s tests         # deve acabar em "OK" (182 testes)
 ```
 
 #atencao[Depois de qualquer `git pull` que mude `ottlib/` ou `ott.py`, é preciso *reiniciar todos os nós*. As correções estão do lado dos nós, não só do bootstrapper.]
@@ -114,7 +115,7 @@ Abrir um terminal por nó (duplo clique no nó no CORE). Em *cada* um, primeiro 
 ./lancar.sh C1   # e o mesmo para C2, C3, C4, C5
 ```
 
-O nome do nó decide o papel (`B` bootstrapper, `S*` servidor, `O*` intermédio, `C*` cliente). Qualquer _flag_ extra escrita depois do nome é passada ao `ott.py node` (ex.: `./lancar.sh O5 --trace`). Para ver o comando exato sem o executar: `DRY=1 ./lancar.sh C4`.
+O nome do nó decide o papel (`B` bootstrapper, `S*` servidor, `O*` intermédio, `C*` cliente). Nos servidores o `lancar.sh` acrescenta `--data-interval 0.1` (10 pacotes/s; `DI=1` volta a 1/s). Qualquer _flag_ extra escrita depois do nome é passada ao `ott.py node` (ex.: `./lancar.sh O5 --trace`). Para ver o comando exato sem o executar: `DRY=1 ./lancar.sh C4`.
 
 #nota[No modo por omissão (`MODO=teste`) os servidores geram pacotes de teste e os clientes escrevem `DATA [videoN] frame #k …` no terminal. Isto serve para provar o encaminhamento sem vídeo. O vídeo real está na secção 5.]
 
@@ -146,6 +147,8 @@ Em cada terminal de nó também se escrevem comandos (Enter no fim):
   [`watch <stream> [porta]`], [subscrever uma _stream_ (num cliente), com porta UDP local opcional],
   [`leave <stream>`], [cancelar a subscrição],
   [`switch <stream>`], [trocar de canal mantendo a porta do _player_],
+  [`stats [reset]` ★], [só num *cliente*: por _stream_, pacotes recebidos, perdidos, duplicados, fora de ordem, maior intervalo e últimos buracos (usa o nº de sequência dos `DATA`). *Só visualização*: o protocolo nunca lê estes contadores; `stats reset` põe-nos a zero],
+  [`abr <hd> <sd> [porta]` / `abr off` ★], [num cliente: adaptação automática entre duas qualidades (desce para a `sd` com perda ≥ 10 % numa janela de 2 s ou 2,5 s sem pacotes; volta à `hd` depois de 15 s estável, com espera crescente se falhar). Em modo teste serve qualquer par de _streams_ do mesmo servidor, p. ex. `abr video1 video2`],
   [`trace` (`t`)], [ligar/desligar o rastreio de pacotes em direto],
   [`quit` (`q`)], [saída *ordenada*: envia `BYE` aos vizinhos ★. `Ctrl+C` é um _crash_ (sem aviso).],
 )
@@ -188,9 +191,56 @@ O _underlay_ do CORE é sempre o mesmo. Os hosts que um cenário não usa simple
   [*Cenário*], [*Arranque*],
   [Base (Figura 1 + S2)], [`./lancar.sh B --trace` — usa `fig1.json`],
   [Denso (todos os nós ≥ 2 vizinhos) ★], [`TOPO=fig1_denso ./lancar.sh B --trace` e reiniciar *todos* os nós; árvore com `--topology cenarios/fig1_denso.json`],
-  [Cenário 1 do guião (S1–O2–C1,C2)], [`TOPO=cenario1_core ./lancar.sh B --trace`; correm S1, O2, C1, C2; `SO_S1=1 ./lancar.sh C1` (C1 só pede `video1`); S1 com `--data-interval 0.1`],
+  [Denso3 (todos os nós ≥ 3 vizinhos, N=3 do guião) ★], [`TOPO=fig1_denso3 ./lancar.sh B --trace` e reiniciar *todos* os nós; árvore com `--topology cenarios/fig1_denso3.json`],
+  [Cenário 1 do guião (S1–O2–C1,C2)], [`TOPO=cenario1_core ./lancar.sh B --trace`; correm S1, O2, C1, C2; `SO_S1=1 ./lancar.sh C1` (C1 só pede `video1`); o `lancar.sh` já lança o S1 a 10 pacotes/s],
   [Cenário 2 do guião (hub O2, superior O3, inferior O7)], [`TOPO=cenario2_core ./lancar.sh B --trace`; correm S1, O2, O3, O7, C1, C2; `SO_S1=1 ./lancar.sh C1`],
 )
+
+= Que cenário apresentar ao professor
+
+*O que muda de um cenário para o outro.* Muda *só o _overlay_*, isto é, a lista de vizinhos de cada nó que está no ficheiro do bootstrapper (`cenarios/*.json`, escolhido com `TOPO`). O _underlay_ do CORE (`cenario3_core.xml`, o desenho com n1–n15) é o mesmo, o código dos nós é o mesmo, os comandos são os mesmos. Cada nó continua a receber do bootstrapper apenas os seus vizinhos diretos (nunca a árvore). Trocar de cenário é, por isso, trocar um ficheiro de configuração: não se altera uma linha de código nem se mexe no CORE.
+
+#table(columns: (auto, auto, auto, auto, 1fr), stroke: 0.4pt + luma(190), inset: 5pt,
+  [*Cenário*], [*Ligações*], [*Vizinhos (mín.)*], [*HELLO/s*], [*Para que serve*],
+  [Base (Figura 1 + S2)], [14], [1], [6,4], [O que o guião pede, tal e qual. Demonstra o protocolo, a árvore partilhada e o _failover_. Tem pontos únicos de falha (o S1 só liga ao O2; os clientes têm 1 vizinho).],
+  [Denso ★ (≥ 2 vizinhos)], [20], [2], [14,8], [Passo intermédio: cada cliente e o S1 passam a ter 2 caminhos.],
+  [Denso3 ★ (≥ 3 vizinhos)], [27], [3], [30,6], [O mais robusto (N=3 sugerido no guião): mortes simples recuperam em 0,1 a 2,3 s sem falar com o bootstrapper.],
+)
+
+*Pior buraco de vídeo em qualquer cliente (s) e contactos ao bootstrapper depois do arranque.* Valores da simulação (`python3 comparar_cenarios.py`, 10 DATA/s, morte aos 60 s, fim aos 90 s). Os valores marcados com "CORE" foram também medidos no CORE.
+
+#table(columns: (auto, auto, auto, auto), stroke: 0.4pt + luma(190), inset: 5pt,
+  [*Morte*], [*Base*], [*Denso*], [*Denso3*],
+  [nenhuma], [0,10 · 0 contactos], [0,10 · 0], [0,10 · 0],
+  [O2], [30,1 (sem fim) · 0], [2,41 · 0], [1,10 · 0],
+  [O3], [10,2 · 1], [1,01 · 0], [0,10 · 0],
+  [O5], [10,3 · 2], [4,41 · 0], [2,31 · 0 (CORE: 2,33)],
+  [O6], [10,2 · 1], [1,00 · 0], [0,90 · 0],
+  [O7], [10,3 · 1], [4,41 · 0], [1,00 · 0 (CORE: 0,91)],
+  [O2 e, 2 s depois, O7], [30,1 (sem fim) · 1], [4,61 · 0], [1,10 · 0],
+)
+
+*Como ler a tabela (para dizer na defesa).*
+- No *base*, quando morre um intermédio há um cliente que fica com um só vizinho morto. Fica isolado, espera 10 s de silêncio total e só então faz REJOIN ao bootstrapper (por isso ~10 s). Quando morre o O2, o S1 fica sem nenhuma ligação (o único vizinho do S1 é o O2): isso é uma partição real da topologia, sem solução possível. As _streams_ do S2 continuam a chegar.
+- No *denso* e no *denso3* há alternativas já conhecidas pelos nós (`alternativas`): a recuperação é local, sem bootstrapper, e o buraco é só o tempo de detetar o silêncio e esperar pelo ADVERT.
+- O *custo* do denso3 é controlo: cerca do dobro de HELLO por segundo (30,6 contra 14,8).
+- *Limite assumido:* três mortes seguidas (por exemplo O2+O5+O7) partem mesmo a rede, em qualquer cenário.
+- Com 1 DATA/s os buracos são maiores (cerca de 4 s numa morte), porque a suspeita de silêncio é proporcional ao intervalo entre pacotes. Por isso o `lancar.sh` lança o S1 e o S2 com `--data-interval 0.1` (10/s, mais próximo de vídeo real e igual à simulação); `DI=1 ./lancar.sh S1` volta a 1/s (terminais menos cheios). Quem arranca o `ott.py node` à mão fica com 1/s por omissão.
+
+*Que cenário mostrar e o que dizer.* Mostram-se os dois, pela ordem:
+1. *Base primeiro*, porque é o que o guião pede (Figura 1 + S2). Prova que a solução cumpre os requisitos e mostra o limite: pontos únicos de falha e REJOIN (10 s).
+2. *Denso3 depois*, como extra ★: "o código é exatamente o mesmo; só trocámos a lista de vizinhos do bootstrapper. Com 3 vizinhos por nó, uma morte recupera em cerca de 1 s e sem bootstrapper". O professor pode escolher qual quer ver primeiro: qualquer um arranca com um comando.
+
+#atencao[Trocar de cenário = parar todos os nós, arrancar o B com o `TOPO` novo e arrancar de novo *todos* os nós (um minuto). Convém ter os terminais preparados e fazer a troca com calma.]
+
+== Roteiro da demonstração (cerca de 10 minutos)
+
+1. *Base.* `./lancar.sh B --trace`, os outros nós (o S1 e o S2 já saem a 10 pacotes/s). Mostrar `vizinhos` num nó (só vizinhos diretos) e `arvore` (observador externo, nunca usado pelo sistema).
+2. *Fluxo.* Os clientes escrevem `DATA`; o C3 pede video1 e video4 (dois servidores). Num cliente, `stats reset`.
+3. *Morte do O7 (Ctrl+C).* Explicar a escada: métrica, suspeita, CAIU, expiração, REJOIN. No C3 `stats`: o `maior intervalo` é o buraco medido. `arvore` outra vez: continua a ser árvore.
+4. *Isolamento* (opcional, base): matar o vizinho único de um cliente → ao fim de ~10 s aparece o REJOIN no B e o cliente volta. Mostra a morte catastrófica.
+5. *Denso3.* Parar tudo, `TOPO=fig1_denso3 ./lancar.sh B --trace`, relançar todos os nós. Matar o O7 (≈1 s) e o O5 (≈2,3 s); B sem REJOIN. Opcional: O2 e 2 s depois O7.
+6. *Fecho.* Mostrar `comparar_cenarios.py` (a tabela acima), `python3 -m unittest discover -s tests` (182 testes OK) e a secção "Regra de conhecimento" do `EXTRAS.md`.
 
 = Falhas e extras: como ligar, desligar e provocar
 
@@ -237,13 +287,14 @@ O bootstrapper só devia servir no arranque. O nosso extra de "morte catastrófi
   [`--watch STREAM`], [cliente: pede a _stream_ (repetível)],
   [`--ingest STREAM:PORTA`], [servidor em modo vídeo: ingestão FFmpeg local (repetível)],
   [`--player STREAM:PORTA`], [cliente em modo vídeo: entrega ao _player_ local (repetível)],
+  [`--abr HD:SD:PORTA` ★], [cliente: ABR automático entre duas _streams_ (a de alta e a de baixa qualidade) com um só _player_ na porta indicada],
   [`--keepalive` ★], [os dados fazem de _keepalive_ nas arestas ativas (menos `HELLO`, deteção mais rápida). O `lancar.sh` liga-o sempre],
-  [`--no-transit`], [modo folha: não reencaminha `ADVERT` nem tráfego para terceiros (os clientes)],
+  [`--no-transit`], [modo folha: não reencaminha `ADVERT` nem tráfego para terceiros (os clientes). Um servidor que o use continua a anunciar as suas _streams_ locais. O bootstrapper sabe, pela configuração (nós `Cn`), que os clientes não são de trânsito e não os sugere num `REJOIN`],
   [`--sem-rejoin` ★], [desliga o `REJOIN` (ver acima)],
   [`--sem-perda` ★], [experiência A/B: a métrica ignora a perda e usa só o atraso medido],
   [`--sem-estado`], [não abre a porta de estado (`rotas`/`arvore` deixam de funcionar para este nó)],
   [`--trace`], [mostra os pacotes em direto],
-  [`--data-interval S`], [servidor em modo teste: intervalo entre `DATA` (s)],
+  [`--data-interval S`], [servidor em modo teste: intervalo entre `DATA` (s); omissão do `ott.py` 1 s. O `lancar.sh` usa 0,1 s (variável `DI`)],
   [`--port`, `--bind`], [porta do _overlay_ (5000) e endereço de escuta (só para testes locais)],
 )
 
@@ -330,12 +381,23 @@ python3 medir.py --topology cenarios/fig1.json --serve S1:video1 --watch C3:vide
 python3 experiencias.py
 ```
 
+Outras _flags_ de `ott.py sim` e dos observadores (só visualização/simulação):
+
+#table(columns: (auto, 1fr), stroke: 0.4pt + luma(190), inset: 5pt,
+  [`--spread S`], [intervalo entre os arranques dos nós na simulação (omissão 0,5 s)],
+  [`--loss-gestao P`], [perda (0 a 1) nas mensagens com o bootstrapper, para testar a retransmissão do registo],
+  [`--seed N`], [semente do gerador aleatório (resultados reprodutíveis; omissão 1)],
+  [`--restart-at T`], [instante em que o nó morto ressuscita (com `--kill` e `--kill-at`)],
+  [`--timeout S` (`rotas`, `arvore`)], [tempo a esperar pela resposta de cada nó ao pedido de estado (omissão 0,8 s)],
+  [`--ingest-port P`, `--player-port P`], [compatibilidade com a versão anterior: equivalem a `--ingest STREAM:PORTA` (primeira _stream_ de `--serve`) e à porta por omissão do _player_],
+)
+
 Exemplo da saída de `medir.py` (valores reais, Figura 1): 71,1 pacotes/s no total (67,1 de controlo), *0 pacotes ao bootstrapper depois do arranque*, primeiro dado do C3 em 1,23 s e 1,0 s sem dados após a morte do O7.
 
 == Testes automáticos
 
 ```bash
-python3 -m unittest discover -s tests          # 133 testes, ~ 25 s
+python3 -m unittest discover -s tests          # 182 testes, ~ 35 s
 python3 -m unittest tests.test_bye -v          # só os do BYE
 ```
 

@@ -45,6 +45,21 @@ def formata_tabela(est):
     return "\n".join(L)
 
 
+def formata_stats(nome, resumos):
+    """Estatisticas de rececao (so visualizacao) de um cliente: o que CHEGOU ao player, por stream."""
+    L = [f"=== {nome}: estatisticas de rececao (so desta sessao; 'stats reset' poe a zero) " + "=" * 8]
+    if not resumos:
+        L.append("  (este no ainda nao recebeu dados de nenhuma stream)")
+    for r in resumos:
+        L.append(f"  {r['fluxo']:<10} recebidos={r['recebidos']}  perdidos={r['perdidos']} ({r['perda_pct']:.2f}%)  "
+                 f"duplicados={r['duplicados']}  fora-de-ordem={r['fora_ordem']}  "
+                 f"maior intervalo={r['maior_intervalo']:.2f} s  ultimo pacote ha {_ms(r['sem_dados_ha'])} s"
+                 + (f"  reinicios do servidor={r['reinicios']}" if r["reinicios"] else ""))
+        if r["buracos"]:
+            L.append(f"  {'':<10} buracos (ultimos): " + ", ".join(f"{d:.2f} s (video voltou a t={t:.0f})" for t, d in r["buracos"]))
+    return "\n".join(L)
+
+
 def formata_arvore(estados, stream=None, faltam=()):
     """Arvore ATIVA de cada stream, desenhada a partir do que cada no diz (destinos das rotas ativas)."""
     streams = sorted({r["fluxo"] for e in estados.values() for r in e["rotas"]}) if stream is None else [stream]

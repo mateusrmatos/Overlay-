@@ -13,9 +13,11 @@ Cada host overlay tem UM so endereco IP; e esse que vai em mgmt, a_addr e b_addr
 O bootstrapper e o host chamado "B" (nao e no overlay).
 """
 import heapq
+import re
 import xml.etree.ElementTree as ET
 
 HOSTS = ("PC", "host")
+CLIENTE = re.compile(r"C\d+$")     # convencao de nomes (a mesma do lancar.sh): Cn = cliente, corre com --no-transit
 
 
 def le_arestas(path):
@@ -92,7 +94,9 @@ def importar(xml_path, arestas, base_ms=1.0, porta=5000, boot_nome="B", boot_por
     if boot_nome not in hosts:
         raise ValueError(f"nao ha nenhum host chamado {boot_nome} (bootstrapper)")
     ip = {h: next(iter(ips[h])) for h in hosts}
-    nos = {h: {"mgmt": ip[h]} for h in hosts if h != boot_nome}
+    # "no_transit": configuracao estatica (como as listas de vizinhos): o bootstrapper nao sugere clientes como vizinhos
+    nos = {h: ({"mgmt": ip[h], "no_transit": True} if CLIENTE.match(h) else {"mgmt": ip[h]})
+           for h in hosts if h != boot_nome}
     links = []
     for a, b in arestas:
         for n in (a, b):

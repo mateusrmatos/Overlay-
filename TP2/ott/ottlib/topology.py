@@ -4,12 +4,13 @@ Formato:
 {
   "overlay_port": 5000,
   "boot": {"addr": "172.16.0.254", "port": 9000},
-  "nodes": {"S1": {"mgmt": "172.16.0.1"}, ...},
+  "nodes": {"S1": {"mgmt": "172.16.0.1"}, "C1": {"mgmt": "172.16.0.2", "no_transit": true}, ...},
   "links": [ {"a": "S1", "b": "N1", "a_addr": "10.0.0.20", "b_addr": "10.0.0.1",
               "delay_ms": 10, "loss": 0.0}, ... ]
 }
 
 - "mgmt" e o endereco do no na rede de gestao (a unica por onde fala com o bootstrapper).
+- "no_transit" (opcional): no de ponta (cliente); o bootstrapper nao o sugere como vizinho num REJOIN.
 - a_addr/b_addr sao os enderecos de cada ponta da ligacao (a rede de overlay, ligacoes diretas).
 - delay_ms/loss so interessam ao simulador (no CORE quem os impoe e o netem).
 
@@ -48,6 +49,10 @@ class Topology:
             t[l["a"]].append((l["b"], l["b_addr"], self.port))
             t[l["b"]].append((l["a"], l["a_addr"], self.port))
         return t
+
+    def sem_transito(self):
+        """Nos de ponta (clientes) marcados na configuracao estatica: nunca servem de transito."""
+        return {n for n, v in self.nodes.items() if v.get("no_transit")}
 
     def link_between(self, x, y):
         for l in self.links:

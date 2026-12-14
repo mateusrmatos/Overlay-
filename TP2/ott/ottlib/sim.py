@@ -34,7 +34,7 @@ class Sim:
         self.trace = []                # (t, origem, destino, tipo, msg_id, estado)
         self.logs = []                 # (t, dono, texto)
         self.verbose = verbose
-        self._boot = core.Bootstrapper(self.topo.tabela_vizinhos())
+        self._boot = core.Bootstrapper(self.topo.tabela_vizinhos(), no_transit=self.topo.sem_transito())
         self.logic[BOOT] = None        # so existe depois de start_boot()
 
     # ---------------------------------------------------------------- agendamento

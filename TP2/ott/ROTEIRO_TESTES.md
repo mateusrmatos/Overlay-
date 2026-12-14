@@ -14,7 +14,7 @@ Pontos unicos de falha no BASE (um so vizinho): C2-O7, C4/C5-O5, C3-O6, C1-O3, S
 
 ## 0. Preparar (uma vez)
 Na VM do CORE:  cd /home/core/Overlay-/TP2/ott && git fetch && git checkout miguel-extras && git pull
-(ou copiar a pasta TP2/ott do Mac). Correr os testes da simulacao:  python3 -m unittest discover -s tests  (133 OK).
+(ou copiar a pasta TP2/ott do Mac). Correr os testes da simulacao:  python3 -m unittest discover -s tests  (182 OK).
 IMPORTANTE: depois de um git pull, reiniciar TODOS os nos (as correcoes sao do lado dos nos, nao so do B).
 
 ## 1. Arrancar (um terminal por no; o CORE abre-os com duplo clique)
@@ -25,6 +25,7 @@ Qualquer no aceita comandos escritos no terminal (help, rotas, vizinhos, watch, 
 T1  Arvore:            python3 ott.py arvore --topology cenarios/fig1.json   (de qualquer no; mostra a arvore ativa de cada stream)
 T2  Rotas de um no:    python3 ott.py rotas --topology cenarios/fig1.json O6 C3
 T3  Todos recebem:     clientes mostram "DATA [videoN]" das suas streams (T1 tem de mostrar cada cliente na arvore)
+NOTA: o lancar.sh lanca S1 e S2 a 10 DATA/s (--data-interval 0.1; DI=1 volta a 1/s). Com 1/s uma morte de no deixa ~4 s sem video (a suspeita de silencio e proporcional ao intervalo entre pacotes); com 10/s ~1 s, como na simulacao.
 T4  Morte de no:       kill do O7 (fechar o terminal / Ctrl+C) -> C3/C1 mudam de pai em ~1 s; C2 fica sem stream (ponto unico)
 T5  Regresso:          voltar a lancar O7 -> volta a ser anunciado, rotas melhores regressam sem oscilar (ver T1)
 T6  Latencia:          ./netem.sh O7 500   (e 1000)   -> NINGUEM pode ser dado como CAIU; stream continua; ./netem.sh limpar
@@ -57,7 +58,7 @@ T20 Saida ordenada:    no terminal de um no escrever  quit  (NAO Ctrl+C): o no a
                        sem esperar os 3 s do CAIU. Ctrl+C continua a ser um crash (sem BYE) -> comparar as duas formas no mesmo no (ex. O7 no DENSO, captura no C2/C3 com pcap_resumo).
                        Esperado (sim): DENSO O7: buraco 0.4 s com quit vs 4.4 s com Ctrl+C; BASE O7 (C2 isolado): 0.2 s e REJOIN imediato (sem os 10 s de confirmacao) vs 10.3 s.
                        No B (--trace) continua a chegar so o REJOIN dos nos isolados, nunca nada durante o funcionamento normal.
-T21 Cenario 1 (guiao): servidor - intermedio - 2 clientes. No B:  TOPO=cenario1_core ./lancar.sh B --trace ; arrancar S1 (--data-interval 0.1), O2, C1, C2 (SO_S1=1 ./lancar.sh C1 ; C2 como sempre; so correm estes 4 nos).
+T21 Cenario 1 (guiao): servidor - intermedio - 2 clientes. No B:  TOPO=cenario1_core ./lancar.sh B --trace ; arrancar S1 (o lancar.sh ja usa 10 DATA/s), O2, C1, C2 (SO_S1=1 ./lancar.sh C1 ; C2 como sempre; so correm estes 4 nos).
                        Verificar: arvore --topology cenarios/cenario1_core.json ; O2 replica para C1 e C2 (o S1 so envia uma copia); matar C1 -> C2 continua; relancar C1 -> volta.
 T22 Cenario 2 (guiao): servidor - central(O2) - superior(O3)/inferior(O7) ligados entre si - C2(no O3) e C1(no O7). TOPO=cenario2_core ./lancar.sh B --trace ; arrancar S1, O2, O3, O7, C1 (SO_S1=1), C2 (6 nos).
                        Caminho alternativo: no O2 (2.a shell)  ./netem.sh O7 perda 100  (buraco negro O2->O7) -> o O7 passa a receber pelo O3 (O2-O3-O7); C1 corta ~1-3 s e continua; sem REJOIN no B.  ./netem.sh O7 limpar -> volta ao caminho direto.
@@ -65,6 +66,30 @@ T23 Sem clientes:      arrancar so B, S1, S2 e os intermedios (nenhum cliente): 
 T24 Video de ficheiro: FICHEIROS=1 MODO=video ./lancar.sh S1 ; FICHEIROS=1 ./video.sh emitir S1  (le TP2/v1_hd.ts e v2_hd.ts em ciclo, so reenvia sem descodificar; datagramas de 1316 B; os .mp4 so se nao houver .ts) ; ./video.sh ver video1 num cliente.
                        (Guiao Etapa 4: "servidor capaz de ler o video de um ficheiro e envia-lo em pacotes numerados".)
 T25 Regra de conhecimento (auditoria): python3 -m unittest tests.test_separacao_conhecimento -v  (18 testes). Prova que nenhum no nem o bootstrapper conhece/usa a arvore de distribuicao: core.py so importa collections e wire; `node` nao aceita --topology; nenhuma mensagem leva caminhos (descodificar e recodificar da os mesmos bytes); o B nao guarda nada e depois do arranque so recebe REJOIN; estado()/arvore so leem e nao mudam o comportamento da rede.
+T26 CENARIO DENSO3 (todos os nos >= 3 vizinhos): matar B e relancar com  TOPO=fig1_denso3 ./lancar.sh B --trace ; reiniciar TODOS os nos (S1 S2 O2 O3 O5 O6 O7 C1..C5); python3 ott.py arvore --topology cenarios/fig1_denso3.json ;
+                       em cada no, `vizinhos` deve listar >= 3 vizinhos. Mortes (Ctrl+C), captura no cliente afetado (pcap_resumo --buracos 1.5) e contar linhas "REJOIN" no B (tem de ser 0):
+                       esperado (sim, buraco maximo): O7 ~1,0 s | O5 ~2,3 s | O2 ~1,1 s | O3 ~0,1 s | O2 e 2 s depois O7 ~1,1 s  (no denso eram 4,4 / 4,4 / 2,4 / 1,0 / 4,6 s).
+                       Custo (trade-off): mais HELLO por segundo (sim: 14,8 -> 30,6 na rede). Sim: python3 -m unittest tests.test_fig1_denso3 -v
+T27 Ciclos:            python3 -m unittest tests.test_ciclos -v   (simulacao). Triangulo S1-X-Y-Z: matar o X -> Y vai ao S1 e Z por Y, sem ciclo (de 0,1 em 0,1 s ninguem se escolhe mutuamente); no denso3 nenhuma morte cria ciclo na arvore.
+                       No CORE (denso3): apos cada morte, `arvore` (logo e 10 s depois) tem de mostrar cada stream como ARVORE (cada cliente uma so vez, ninguem pendurado em si proprio).
+T28 Comando stats:     num CLIENTE (ex. C3): escrever  stats reset  ; noutro terminal matar o O7 (Ctrl+C) ; depois de o video voltar escrever  stats  ->
+                       "maior intervalo" ~ o buraco (comparar com pcap_resumo --buracos), "duplicados=0", "perdidos" = so os do buraco. Repetir com  quit  no O7: maior intervalo ~0,1 s.
+                       (So visualizacao: os nos nao reagem ao stats; `stats` so existe/mostra algo em clientes.)
+T29 Valores esperados dos cenarios (SIMULACAO: python3 comparar_cenarios.py; 10 DATA/s; pior buraco em qualquer cliente / contactos ao bootstrapper):
+                       morte        base              denso        denso3
+                       nenhuma      0,10 / 0          0,10 / 0     0,10 / 0
+                       O2           30,1 sem fim / 0  2,41 / 0     1,10 / 0   (CORE medido no C4: 1,01 s)
+                       O3           10,2 / 1          1,01 / 0     0,10 / 0
+                       O5           10,3 / 2          4,41 / 0     2,31 / 0   (CORE medido no C4: 2,33 s e 2,73 s)
+                       O6           10,2 / 1          1,00 / 0     0,90 / 0
+                       O7           10,3 / 1          4,41 / 0     1,00 / 0   (CORE medido: 1,01 s no C3 e 0,91 s no C5)
+                       O2+O7        30,1 sem fim / 1  4,61 / 0     1,10 / 0
+                       Base: o O2 e o unico vizinho do S1 (partição real); cliente com 1 vizinho espera 10 s e faz REJOIN. Medido no CORE (denso3): O7, O5 e O2 (acima) e O3+O6+O7 mortos (isolam o C2): REJOIN em 10,3 s com `sugiro: O2, O5, S1, S2`.
+                       Os restantes (O3, O6, O2+O7) ficam validados pela simulacao (182 testes) e opcionalmente no CORE.
+T30 ABR (opcional; simulacao ja feita: tests/test_abr.py -> desce a SD em 1,3 s com 15% de perda e volta a HD 17 s depois de a perda acabar):
+                       num cliente (ex. C1, que ja pede video1): escrever  abr video1 video2  (video1 = "HD", video2 = "SD"; os dois vem do S1).
+                       `arvore` -> ver o pai P do cliente. No terminal do P:  ./netem.sh C1 perda 15  -> no C1 aparece  "ABR [video1<->video2]: video1 -> video2 (perda ..% >= 10%)"  em poucos segundos;
+                       depois  ./netem.sh C1 limpar  -> ~15 s mais tarde "video2 -> video1 (... subida para HD)".  `abr` mostra o estado; `abr off` desativa.
 T9  Wireshark:         captura no C3 (so tem o vizinho O6): numa shell extra  tcpdump -i any -n -w /home/core/captura_C3.pcap udp port 5000 ;
                        relancar o C3 a meio; depois  python3 pcap_resumo.py /home/core/captura_C3.pcap --topology cenarios/fig1.json [--tudo]
                        (le o .pcap e descodifica HELLO/ACK, ADVERT, ACTIVATE, DATA; ACK diz a que mensagem responde; mostra o maior buraco de DATA)
@@ -83,4 +108,4 @@ Numeros prontos da simulacao: recuperacao ~1 s com extra vs ~3-4 s sem; HELLO+AC
 failover so reencaminha, a morte so ao fim de 3 s; REJOIN 10.0-10.2 s apos a morte catastrofica.
 Bootstrapper: BASE = 0 contactos sem falhas e so 1-2 quando um cliente perde o unico vizinho; DENSO = 0 em qualquer morte simples ou dupla (O2+O7).
 Copia unica no servidor: 10 pacotes/s com 1 ou 5 clientes; arvore de 10 ligacoes vs 18 em unicast (-44%).
-Testes: 133 na simulacao (ciclo O5<->O6, perdas espurias, latencia subita, cenario denso, no-transit, copia unica, tamanho do datagrama).
+Testes: 182 na simulacao (ciclo O5<->O6, perdas espurias, latencia subita, cenario denso, no-transit, copia unica, tamanho do datagrama).

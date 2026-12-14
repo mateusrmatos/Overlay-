@@ -3,6 +3,7 @@
 #   video.sh emitir S1        -> no S1: emite video1 (-> 127.0.0.1:8881) e video2 (-> 8882)
 #   video.sh emitir S2        -> no S2: emite video3 (8883) e video4 (8884)
 #   video.sh ver video2       -> num cliente: abre o player da stream video2 (porta 9992)
+#   MJPEG=1 video.sh ver video2       -> igual, para o MODO=mjpeg do lancar.sh (Estrategia 1: frames JPEG do movie.Mjpeg do livro; sem emitir: o proprio S1 le o ficheiro)
 #   FICHEIROS=1 video.sh emitir S1   -> em vez de padroes de teste, le ficheiros de video em ciclo: TP2/v1_hd.ts e v2_hd.ts (MPEG-2, so reenvia),
 #                                       ou TP2/videoN.mp4 se nao houver .ts (converte; pesado em VMs lentas). video3/4 nao tem ficheiro: padrao de teste
 # Cada stream tem um padrao de teste diferente, para se ver logo qual chega a cada cliente.
@@ -46,6 +47,8 @@ case "$1" in
   ver)
     n=${2#video}
     [ -n "$n" ] || { echo "uso: video.sh ver video1..video4"; exit 1; }
+    # MJPEG=1 (MODO=mjpeg): remonta as frames JPEG fragmentadas (Estrategia 1) e mostra-as com o ffplay
+    [ "${MJPEG:-0}" = 1 ] && exec python3 "$(dirname "$0")/mjpeg_player.py" "999$n" ${MJPEG_ARGS}
     exec ffplay -fflags nobuffer -flags low_delay -window_title "$(hostname) $2" -i "udp://127.0.0.1:999$n" ;;
-  *) echo "uso: video.sh emitir S1|S2 | ver videoN"; exit 1 ;;
+  *) echo "uso: video.sh emitir S1|S2 | ver videoN (MJPEG=1 para o modo mjpeg)"; exit 1 ;;
 esac

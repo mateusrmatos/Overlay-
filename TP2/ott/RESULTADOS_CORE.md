@@ -30,6 +30,25 @@ Notas para o texto:
 Resumo do contraste com o BASE: morte do O7/O5 no DENSO = 1.1-2.9 s e 0 contactos ao B; no BASE o cliente isolado espera ~10 s e contacta o B.
 Pior caso medido no DENSO: 2.93 s (video1 no C3, morte do O7), 1.82 s na morte dupla O2+O7.
 
+## Cenario DENSO3 (todos os nos >= 3 vizinhos, 27 ligacoes) — B arrancado com TOPO=fig1_denso3, servidores a 10 DATA/s
+Arranque: o B registou os 12 nos (3 a 8 vizinhos cada) e `arvore` mostrou as 4 streams como arvores sem ciclos.
+| Experiencia | Resultado |
+|---|---|
+| Morte do O7, captura no C3 (`pcap_resumo --buracos 1.5`) | video1: 1.01 s (origem O7 -> O5); video4 (via O6) sem buraco (0.11 s = intervalo normal); nenhum buraco > 1.5 s |
+| Morte do O7, C5 (9.9 DATA/s) | 0.91 s |
+| Morte do O5, C4 (`stats`) | video3: 2.73 s (volta por O2); video2: 0.11 s; perdidos=26, duplicados=0, fora-de-ordem=0; so apareceu o REGISTER do O5 relancado |
+| Morte do O2, C4 (`stats`) | video2: 1.01 s (O2 -> O3); video3 sem buraco; perdidos=9, duplicados=0 |
+| O3, O6 e O7 mortos (isolam o C2) | C2: buraco de 10.30 s (= 10 s de silencio total + resposta do B); B: `REJOIN de C2 (10.0.19.20); mortos: O3, O6, O7; sugiro: O2, O5, S1, S2` (so nos de transito); o C2 passa a receber video1/video2 diretamente do S1; duplicados=0, fora-de-ordem=0. Antes, o primeiro corte (O3) custou 1.11 s |
+| Regresso dos tres nos | `arvore` volta a mostrar todos os clientes com as suas streams, sem intervencao |
+| O2 e 2 s depois o O7, C3 | 0.40 s, duplicados=0. NAO conta como medida de failover: nao se registou o pai do C3 antes da morte (provavelmente ja estava no O5) |
+
+Notas para o texto:
+- Sem REJOIN observado no B nos testes do O7, do O5 e do O2 (no do O5 com o registo do B; nos do O7 e do O2 visto no terminal do B, sem captura guardada).
+- O5: 2.32 s no DENSO e 2.33 / 2.73 s no DENSO3: no CORE nao melhorou (o C4 so tinha o O5 ativo e a recuperacao encadeia varios passos); o ganho do DENSO3 esta no O7 (2.93 -> 1.01 s) e no O2. Na simulacao: O5 4.41 -> 2.31 s. Intervalo a indicar: 2.3 a 2.7 s.
+- Limite visto na morte tripla: o C3 e o C5 ficaram sem video1 (o C5 tambem sem video2) enquanto O3, O6 e O7 estiveram mortos: o O5, que continuou vivo, nao tem caminho para o S1. Como tem um vizinho vivo, nao fazem REJOIN (so o fazem quando ficam sem nenhum). Voltaram sozinhos quando os nos regressaram. Limite assumido.
+- Trocas de pai sem nenhuma morte (C3, video1: O7 -> O5 aos 10.6 s e O5 -> O7 aos 16.6 s; video4: O5 -> O6 aos 6.8 s): cada troca e um ACTIVATE novo + DEACTIVATE antigo no mesmo instante, sem buraco. Os custos anunciados nao mudaram (0.7-0.8 ms contra 1.1-1.2 ms), logo a causa e o custo local da ligacao (SRTT, ruido de decimas de ms): hipotese coerente com os dados, nao provada. A histerese de 15 % e relativa.
+- Apos a morte do O7 o `DEACTIVATE` ao O7 foi repetido 3 vezes sem ACK e abandonado (retransmissao 0.3 / 0.6 / 1.2 s).
+
 ## Saida ordenada (BYE) — CORE (T20, cenario denso, captura no C3)
 O7 sai com `quit` (BYE) aos ~15.3 s: o C3 passa de O7 para O6 sem perder nenhum pacote.
 | Stream | Ultimo DATA do O7 | Primeiro DATA do O6 | Frames | Buraco |
@@ -55,7 +74,7 @@ Com BYE o vizinho reencaminha em milissegundos (nao espera os 3 s) e, se ficar i
 | Cenario 1 (S1-O2-C1,C2): arvore | video1 S1>O2>{C1,C2}; video2 so para C2 (quem o pede); o C1 tem a rota do video2 inativa; o S1 envia uma so copia |
 | Cenario 1: C1 sai e volta (Ctrl+C / relancar) | rota do C1 desativada sozinha, o C2 nao e afetado; C1 regressa ao video1 sem intervencao |
 | Cenario 2 (S1-O2-{O3,O7}, O3-O7, C2 no O3, C1 no O7): arvore | O2 central: O3 serve C2, O7 serve C1; ligacao O3-O7 de reserva (O7 recebe direto do O2) |
-| Cenario 2: corte O2->O7 (netem perda 100%) | O7 passa a receber pelo O3 (caminho alternativo); C1 sem video **2.52 s**; C2 e video2 nao afetados; B sem REJOIN: _confirmar_ |
+| Cenario 2: corte O2->O7 (netem perda 100%) | O7 passa a receber pelo O3 (caminho alternativo); C1 sem video **2.52 s**; C2 e video2 nao afetados; B sem REJOIN (esperado: o O7 fica vivo e liga ao O3; simulacao: `tests/test_correcoes_revisao.py`, 0 contactos ao B; no CORE basta ver que o terminal do B nao mostra `REJOIN`) |
 | Cenario 2: fim do corte | O7 volta ao O2; sem buraco na troca (so 1 buraco em 107 s de captura) |
 
 ## Sem clientes e video de ficheiro (T23, T24)

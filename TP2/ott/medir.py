@@ -3,8 +3,8 @@
 
 Serve para comparar versoes do protocolo (baseline vs extras) com numeros reproduziveis.
 
-    python3 medir.py --topology cenarios/cenario3.json --serve O1:video1 \\
-        --watch O4:video1 --watch O8:video1 --watch O9:video1 --kill O3 --kill-at 40
+    python3 medir.py --topology cenarios/fig1_denso3.json --serve S1:video1 \\
+        --watch C3:video1 --watch C5:video1 --kill O7 --kill-at 40 --data-interval 0.1 --extra keepalive
 
 Mede, para um cenario:
   - convergencia:   instante em que cada cliente recebe o 1.o pacote DATA;
@@ -42,6 +42,10 @@ def instantes_dados(sim, cliente):
 def medir(topology, serve, watch, kill=None, kill_at=40.0, ate=None, janela=20.0, seed=1,
           loss_gestao=0.0, node_opts=None):
     topo = Topology.load(topology) if isinstance(topology, str) else topology
+    for no, _ in list(serve) + list(watch) + ([(kill, "")] if kill else []):
+        if no not in topo.nodes:
+            raise SystemExit(f"erro: o no {no!r} nao existe nesta topologia; nos disponiveis: "
+                             f"{', '.join(sorted(topo.nodes))}")
     for no, st in serve:
         topo.nodes[no].setdefault("streams", []).append(st)
     for no, st in watch:
