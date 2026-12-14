@@ -1,5 +1,5 @@
 // Manual de execução — TP2 ESR (overlay OTT)
-#set document(title: "Manual de execução — TP2 ESR", author: ("Miguel Páscoa", "Mateus Matos"))
+#set document(title: "Manual de execução — TP2 ESR", author: ("Miguel Páscoa", "Mateus Matos", "Ricardo Eusébio"))
 #set page(paper: "a4", margin: (x: 2.2cm, y: 2.3cm), numbering: "1", footer: context [
   #set text(8pt, fill: luma(110))
   ESR TP2 · PL4 · Grupo 42 · Manual de execução #h(1fr) #counter(page).display()
@@ -26,7 +26,7 @@
   #v(0.2cm)
   #text(14pt)[TP2 — Serviço de entrega multimédia _overlay_ OTT]
   #v(0.7cm)
-  Miguel Páscoa (nº 64007) · Mateus Matos (PG64006) · Grupo 42 · Turno PL4
+  Miguel Páscoa (nº 64007) · Mateus Matos (PG64006) · Ricardo Eusébio (nº 64022) · Grupo 42 · Turno PL4
 ]
 #v(1.2cm)
 
