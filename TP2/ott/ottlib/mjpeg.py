@@ -17,7 +17,6 @@ import struct
 MAGIC = b"MJ"
 CAB = struct.Struct("!2sIHH")
 MAX_PAYLOAD = 1400            # igual a core.MAX_PAYLOAD (verificado em tests)
-CORPO_MAX = MAX_PAYLOAD - CAB.size
 
 
 def le_frames(caminho):
@@ -84,7 +83,6 @@ class Remontador:
         self.saltadas = 0
         self.duplicados = 0
         self.invalidos = 0
-        self.bytes_jpeg = 0
 
     def adiciona(self, dados):
         """Devolve o JPEG completo (bytes) quando uma frame fica completa, senao None."""
@@ -117,7 +115,6 @@ class Remontador:
             del self.pendentes[n]
             self.ultima = n
             self.completas += 1
-            self.bytes_jpeg += len(out)
             # tudo o que ficou para tras sem completar e incompleto
             for m in [m for m in self.pendentes if m < n]:
                 del self.pendentes[m]
