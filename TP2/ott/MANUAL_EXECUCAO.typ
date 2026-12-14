@@ -45,11 +45,12 @@ Este manual explica, passo a passo, *como pôr tudo a funcionar* no CORE: prepar
   [`video.sh`], [Emite vídeo para o servidor (`emitir`) e abre o _player_ no cliente (`ver`).],
   [`netem.sh`], [Injeta latência ou perda numa ligação (para testes de falha no CORE).],
   [`cenarios/`], [Tabelas do bootstrapper (`fig1.json`, `fig1_denso.json`, `cenario1_core.json`, `cenario2_core.json`), o XML do CORE e os ficheiros de arestas do _overlay_.],
+  [`mjpeg_player.py`, `media/`], [Estratégia 1 (`movie.Mjpeg` do livro): o leitor do cliente remonta as frames e mostra-as; `media/movie.Mjpeg` é o ficheiro do livro.],
   [`pcap_resumo.py`], [Lê uma captura `.pcap` e descodifica o nosso protocolo (sem Wireshark).],
   [`comparar_cenarios.py`], [Simula base / denso / denso3 e imprime, por morte, o pior buraco e os contactos ao bootstrapper (tabela da secção 7).],
   [`medir.py`, `experiencias.py`], [Medições reprodutíveis na simulação (convergência, _failover_, experiências A/B).],
-  [`tests/`], [182 testes automáticos (simulação).],
-  [`ROTEIRO_TESTES.md`, `RESULTADOS_CORE.md`, `RESULTADOS_AB.md`, `EXTRAS.md`], [Roteiro de testes T1–T24, resultados medidos, experiências A/B e inventário de extras.],
+  [`tests/`], [215 testes automáticos (simulação).],
+  [`ROTEIRO_TESTES.md`, `RESULTADOS_CORE.md`, `RESULTADOS_AB.md`, `EXTRAS.md`], [Roteiro de testes T1–T34, resultados medidos, experiências A/B e inventário de extras.],
 )
 
 = Preparar a máquina virtual (uma vez)
@@ -60,7 +61,7 @@ Na VM do CORE, num terminal _normal_ (não de um nó), como utilizador `core`:
 cd /home/core/Overlay-/TP2/ott
 git fetch && git checkout miguel-extras && git pull
 chmod +x lancar.sh video.sh netem.sh          # só se der "permissão negada"
-python3 -m unittest discover -s tests         # deve acabar em "OK" (182 testes)
+python3 -m unittest discover -s tests         # deve acabar em "OK" (215 testes, ~45 s)
 ```
 
 #atencao[Depois de qualquer `git pull` que mude `ottlib/` ou `ott.py`, é preciso *reiniciar todos os nós*. As correções estão do lado dos nós, não só do bootstrapper.]
@@ -183,6 +184,22 @@ Lê em ciclo `TP2/v1_hd.ts` (`video1`) e `TP2/v2_hd.ts` (`video2`): MPEG-TS/MPEG
 
 #nota[Datagramas acima de 1400 B são recusados pelo servidor (`MAX_PAYLOAD`), com uma só mensagem no log. Com `pkt_size=1316` (o que o `video.sh` usa) passa.]
 
+
+== Estratégia 1: `movie.Mjpeg` do livro
+
+Alternativa ao FFmpeg: o servidor lê `media/movie.Mjpeg` (formato do livro: 5 dígitos ASCII com o tamanho + JPEG), parte cada frame em fragmentos de até 1400 B (cabeçalho de 10 B) e envia-os como `DATA`; o cliente remonta as frames e mostra-as. Em todos os `S*` e `C*` usa-se `MODO=mjpeg`.
+
+```bash
+MODO=mjpeg ./lancar.sh S1        # idem S2 e os clientes (--mjpeg videoN:media/movie.Mjpeg, 20 fps, em ciclo)
+
+# no cliente, numa 2.ª shell do mesmo nó (antes, num terminal normal da VM: xhost +local:)
+export DISPLAY=:0 XDG_RUNTIME_DIR=/tmp/runtime-root; mkdir -p $XDG_RUNTIME_DIR; chmod 700 $XDG_RUNTIME_DIR
+MJPEG=1 ./video.sh ver video1    # remonta as frames e abre o ffplay
+python3 mjpeg_player.py 9991 --sem-janela --stats 2      # alternativa sem janela: só os contadores
+```
+
+#nota[Se o servidor reiniciar, a numeração das frames volta a 1: o leitor deteta o recuo e recomeça sozinho. Uma frame com um fragmento perdido é descartada e contada como _incompleta_.]
+
 = Outros cenários (só muda o bootstrapper)
 
 O _underlay_ do CORE é sempre o mesmo. Os hosts que um cenário não usa simplesmente não correm. O que muda é a tabela do bootstrapper (variável `TOPO`):
@@ -240,7 +257,7 @@ O _underlay_ do CORE é sempre o mesmo. Os hosts que um cenário não usa simple
 3. *Morte do O7 (Ctrl+C).* Explicar a escada: métrica, suspeita, CAIU, expiração, REJOIN. No C3 `stats`: o `maior intervalo` é o buraco medido. `arvore` outra vez: continua a ser árvore.
 4. *Isolamento* (opcional, base): matar o vizinho único de um cliente → ao fim de ~10 s aparece o REJOIN no B e o cliente volta. Mostra a morte catastrófica.
 5. *Denso3.* Parar tudo, `TOPO=fig1_denso3 ./lancar.sh B --trace`, relançar todos os nós. Matar o O7 (≈1 s) e o O5 (≈2,3 s); B sem REJOIN. Opcional: O2 e 2 s depois O7.
-6. *Fecho.* Mostrar `comparar_cenarios.py` (a tabela acima), `python3 -m unittest discover -s tests` (182 testes OK) e a secção "Regra de conhecimento" do `EXTRAS.md`.
+6. *Fecho.* Mostrar `comparar_cenarios.py` (a tabela acima), `python3 -m unittest discover -s tests` (215 testes OK) e a secção "Regra de conhecimento" do `EXTRAS.md`.
 
 = Falhas e extras: como ligar, desligar e provocar
 
@@ -291,6 +308,10 @@ O bootstrapper só devia servir no arranque. O nosso extra de "morte catastrófi
   [`--keepalive` ★], [os dados fazem de _keepalive_ nas arestas ativas (menos `HELLO`, deteção mais rápida). O `lancar.sh` liga-o sempre],
   [`--no-transit`], [modo folha: não reencaminha `ADVERT` nem tráfego para terceiros (os clientes). Um servidor que o use continua a anunciar as suas _streams_ locais. O bootstrapper sabe, pela configuração (nós `Cn`), que os clientes não são de trânsito e não os sugere num `REJOIN`],
   [`--sem-rejoin` ★], [desliga o `REJOIN` (ver acima)],
+  [`--mjpeg STREAM:FICHEIRO[:FPS]` ★], [servidor em modo Mjpeg: lê o `.Mjpeg` do livro (20 fps por omissão, em ciclo) e envia-o fragmentado (Estratégia 1)],
+  [`--sem-custo-infinito` ★], [desliga o `ADVERT` com custo infinito e o veneno inverso (os nós esperam pelos temporizadores)],
+  [`--hist-abs-ms MS` ★], [margem absoluta da histerese na troca de pai (omissão 1 ms; 0 = só os 15 %)],
+  [`--sem-rejoin-alargado` ★], [o `REJOIN` só atua no isolamento total (sem a extensão «vizinhos vivos mas sem caminho há 10 s»)],
   [`--sem-perda` ★], [experiência A/B: a métrica ignora a perda e usa só o atraso medido],
   [`--sem-estado`], [não abre a porta de estado (`rotas`/`arvore` deixam de funcionar para este nó)],
   [`--trace`], [mostra os pacotes em direto],
@@ -397,7 +418,7 @@ Exemplo da saída de `medir.py` (valores reais, Figura 1): 71,1 pacotes/s no tot
 == Testes automáticos
 
 ```bash
-python3 -m unittest discover -s tests          # 182 testes, ~ 35 s
+python3 -m unittest discover -s tests          # 215 testes, ~ 45 s
 python3 -m unittest tests.test_bye -v          # só os do BYE
 ```
 

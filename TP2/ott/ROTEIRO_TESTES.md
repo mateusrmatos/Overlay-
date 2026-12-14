@@ -14,7 +14,7 @@ Pontos unicos de falha no BASE (um so vizinho): C2-O7, C4/C5-O5, C3-O6, C1-O3, S
 
 ## 0. Preparar (uma vez)
 Na VM do CORE:  cd /home/core/Overlay-/TP2/ott && git fetch && git checkout miguel-extras && git pull
-(ou copiar a pasta TP2/ott do Mac). Correr os testes da simulacao:  python3 -m unittest discover -s tests  (182 OK).
+(ou copiar a pasta TP2/ott do Mac). Correr os testes da simulacao:  python3 -m unittest discover -s tests  (215 OK, ~45 s; correr sozinho).
 IMPORTANTE: depois de um git pull, reiniciar TODOS os nos (as correcoes sao do lado dos nos, nao so do B).
 
 ## 1. Arrancar (um terminal por no; o CORE abre-os com duplo clique)
@@ -22,7 +22,7 @@ B primeiro, depois S1, S2, O2 O3 O5 O6 O7, depois C1..C5:      ./lancar.sh B --t
 Qualquer no aceita comandos escritos no terminal (help, rotas, vizinhos, watch, leave, switch, trace, quit).
 
 ## 2. Testes (marca OK/falhou e guarda o output para o relatorio)
-T1  Arvore:            python3 ott.py arvore --topology cenarios/fig1.json   (de qualquer no; mostra a arvore ativa de cada stream)
+T1  Arvore:            python3 ott.py arvore --topology cenarios/fig1.json   (num TERMINAL DE UM NO do CORE, nao na consola interativa nem no terminal da VM; mostra a arvore ativa de cada stream; e so visualizacao)
 T2  Rotas de um no:    python3 ott.py rotas --topology cenarios/fig1.json O6 C3
 T3  Todos recebem:     clientes mostram "DATA [videoN]" das suas streams (T1 tem de mostrar cada cliente na arvore)
 NOTA: o lancar.sh lanca S1 e S2 a 10 DATA/s (--data-interval 0.1; DI=1 volta a 1/s). Com 1/s uma morte de no deixa ~4 s sem video (a suspeita de silencio e proporcional ao intervalo entre pacotes); com 10/s ~1 s, como na simulacao.
@@ -82,30 +82,45 @@ T29 Valores esperados dos cenarios (SIMULACAO: python3 comparar_cenarios.py; 10 
                        O3           10,2 / 1          1,01 / 0     0,10 / 0
                        O5           10,3 / 2          4,41 / 0     2,31 / 0   (CORE medido no C4: 2,33 s e 2,73 s)
                        O6           10,2 / 1          1,00 / 0     0,90 / 0
-                       O7           10,3 / 1          4,41 / 0     1,00 / 0   (CORE medido: 1,01 s no C3 e 0,91 s no C5)
+                       O7           10,3 / 1          4,41 / 0     1,00 / 0   (CORE medido: 1,01 s no C3 e 0,91 s no C5; com o codigo final 2,46 s no C3: ver T31)
                        O2+O7        30,1 sem fim / 1  4,61 / 0     1,10 / 0
                        Base: o O2 e o unico vizinho do S1 (partição real); cliente com 1 vizinho espera 10 s e faz REJOIN. Medido no CORE (denso3): O7, O5 e O2 (acima) e O3+O6+O7 mortos (isolam o C2): REJOIN em 10,3 s com `sugiro: O2, O5, S1, S2`.
-                       Os restantes (O3, O6, O2+O7) ficam validados pela simulacao (182 testes) e opcionalmente no CORE.
-T30 ABR (opcional; simulacao ja feita: tests/test_abr.py -> desce a SD em 1,3 s com 15% de perda e volta a HD 17 s depois de a perda acabar):
+                       Os restantes (O3, O6, O2+O7) ficam validados pela simulacao (215 testes) e opcionalmente no CORE.
+T30 ABR (opcional; so validado na SIMULACAO, tests/test_abr.py: com 15% de perda desce a SD em 1,3-7,3 s (mediana 3,3 s, 12 sementes) e volta a HD pelo menos 15 s depois de a perda acabar; no CORE nao foi medido):
                        num cliente (ex. C1, que ja pede video1): escrever  abr video1 video2  (video1 = "HD", video2 = "SD"; os dois vem do S1).
                        `arvore` -> ver o pai P do cliente. No terminal do P:  ./netem.sh C1 perda 15  -> no C1 aparece  "ABR [video1<->video2]: video1 -> video2 (perda ..% >= 10%)"  em poucos segundos;
                        depois  ./netem.sh C1 limpar  -> ~15 s mais tarde "video2 -> video1 (... subida para HD)".  `abr` mostra o estado; `abr off` desativa.
+T31 Morte do O7 com o codigo final (denso3): na consola do C3  stats reset ; Ctrl+C no O7 ; ~15 s depois  stats  no C3.
+                       Medido (CORE): video1 com buraco de 2,46 s (23 pacotes, duplicados=0) numa corrida e 1,01 s noutra: depende da alternativa que o C3 escolhe primeiro (O5: ~1 s; O6, que tambem dependia do O7, so da o O7 por morto aos 3 s: ~2,5-3 s).
+                       SIMULACAO (12 sementes, jitter 0,4 ms): 0,9 s ou 3,3 s, mediana 3,3 s; o codigo anterior da o mesmo (nao piorou).
+T32 Morte tripla O3+O6+O7 (REJOIN e REJOIN alargado): relancar o O7, `stats reset` no C2, C3 e C5; Ctrl+C no O3, O6 e O7 em menos de 5 s; esperar ~25 s.
+                       C2 fica isolado: "MORTE CATASTROFICA ..." e REJOIN no B com `sugiro: O2, O5, S1, S2`. C3/C5 tem o O5 vivo mas sem caminho: apos 10 s "SEM ROTA ha 10 s para video1 ..." e REJOIN no B
+                       (mortos O6, O7; `sugiro: S2, O2, S1`). Medido (CORE): C2 10,08 s, C3 13,00 s, C5 recuperou, duplicados=0; depois de relancar os 3 nos `arvore` mostra as 4 streams sem ciclos (C2, C3, C5 ficam ligados ao S1).
+                       Sem o REJOIN alargado (--sem-rejoin-alargado) o C3/C5 ficam sem video1 (SIMULACAO: >40 s mudos); --sem-rejoin desliga as duas formas.
+T33 Estrategia 1 (.Mjpeg do livro): todos os S* e C* com MODO=mjpeg (MODO=mjpeg ./lancar.sh S1 ; S2 ; C3 ...), os S* leem media/movie.Mjpeg (20 fps, em ciclo) e enviam cada frame fragmentada; no C3, num SEGUNDO terminal do no:
+                       export DISPLAY=:0 XDG_RUNTIME_DIR=/tmp/runtime-root ; mkdir -p $XDG_RUNTIME_DIR ; chmod 700 $XDG_RUNTIME_DIR ; MJPEG=1 ./video.sh ver video1   (antes, num terminal da VM: xhost +local:)
+                       Sem janela: python3 mjpeg_player.py 9991 --sem-janela --stats 2  (completas sobe ~40 em cada 2 s). Matar o S1 (Ctrl+C) e relancar com MODO=mjpeg: o video volta logo (o leitor recomeca a numeracao). Medido (CORE): OK.
+T34 Extras de resiliencia (simulacao): python3 -m unittest tests.test_extras_nucleo tests.test_mjpeg -v  (33 testes: ADVERT infinito + veneno inverso, FD que nao recomeca, margem absoluta, REJOIN alargado, Mjpeg).
+                       Desligar cada extra: --sem-custo-infinito | --hist-abs-ms 0 | --sem-rejoin-alargado | --sem-rejoin.
 T9  Wireshark:         captura no C3 (so tem o vizinho O6): numa shell extra  tcpdump -i any -n -w /home/core/captura_C3.pcap udp port 5000 ;
                        relancar o C3 a meio; depois  python3 pcap_resumo.py /home/core/captura_C3.pcap --topology cenarios/fig1.json [--tudo]
                        (le o .pcap e descodifica HELLO/ACK, ADVERT, ACTIVATE, DATA; ACK diz a que mensagem responde; mostra o maior buraco de DATA)
                        Medido: ACTIVATE refresca de 3 s em 3 s com ACK em 1 ms; ADVERT de 2 s em 2 s (seq+1); arranque do cliente: REGISTER->ACTIVATE em 2 ms,
                        primeiro DATA 90 ms depois (periodo de emissao); buraco total 1.21 s, dos quais ~1.1 s sao o relancamento manual do no.
 
-## 3. O que o professor quer ver (do que nos disse)
-- Rota/arvore visivel a qualquer momento (T1/T2); cada no so ve o antecessor (Etapa 3 fechada).
+## 3. O que mostrar na demonstracao
+- Rota/arvore visivel a qualquer momento (T1/T2); cada no so conhece os vizinhos diretos (Etapa 3: so ele e o seu pai).
 - Latencia 500 ms-1 s nao mata nos (T6) e nao ha excecoes nos terminais.
-- Multi-streaming: varios clientes e varias rotas ao mesmo tempo (T3).
-- Justificar trade-offs (UDP vs TCP, ADVERT periodico, metrica, srtt, keepalive, DUAL).
+- Multi-streaming: varios clientes e varias rotas ao mesmo tempo (T3); video real (T8/T24) e Estrategia 1 com o movie.Mjpeg (T33).
+- Mortes: O7 (T31), O5/O2 (T26), tripla com REJOIN e REJOIN alargado (T32); `stats` no cliente (T28).
+- Justificar trade-offs (UDP vs TCP, ADVERT periodico, metrica, srtt, keepalive, DUAL, ADVERT infinito).
 
-## 4. Para o relatorio / defesa
-Numeros prontos da simulacao: recuperacao ~1 s com extra vs ~3-4 s sem; HELLO+ACK -35% (controlo total -30%);
+## 4. Para o relatorio
+Numeros da SIMULACAO (rotulados como tal no relatorio): recuperacao ~1 s com extra vs ~3-4 s sem; HELLO+ACK -35% (controlo total -30%);
 0 mortes falsas ate 2,5 s de latencia estavel (num salto subito o limite do CAIU falso e 1-2 s, mas o REJOIN so atua apos 10 s: 0 REJOIN falsos com saltos de 2/3/5 s);
 failover so reencaminha, a morte so ao fim de 3 s; REJOIN 10.0-10.2 s apos a morte catastrofica.
+Rotas fantasma: 12 s -> 0 s; 0 ciclos e 0 clientes sem video em 324 cenarios aleatorios de mortes (144 + 72 + 108 com 3% de perda).
 Bootstrapper: BASE = 0 contactos sem falhas e so 1-2 quando um cliente perde o unico vizinho; DENSO = 0 em qualquer morte simples ou dupla (O2+O7).
 Copia unica no servidor: 10 pacotes/s com 1 ou 5 clientes; arvore de 10 ligacoes vs 18 em unicast (-44%).
-Testes: 182 na simulacao (ciclo O5<->O6, perdas espurias, latencia subita, cenario denso, no-transit, copia unica, tamanho do datagrama).
+Testes: 215 na simulacao (ciclo O5<->O6, perdas espurias, latencia subita, cenario denso, no-transit, copia unica, tamanho do datagrama, extras de resiliencia, Mjpeg).
+Medido no CORE (codigo final): O7 2,46 s; morte tripla C2 10,08 s, C3 13,00 s; Mjpeg com janela e recuperacao apos reiniciar o S1.
