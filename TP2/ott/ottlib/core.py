@@ -490,7 +490,13 @@ class Node:
         p.rto = min(p.rto * 2, p.rto_max)
         self._send(acts, p.dst, p.data)
         acts.append(SetTimer(("rtx", mid), p.rto))
-        acts.append(Log(f"retransmito {p.kind} #{p.tries} (proximo timeout {p.rto:.1f}s)"))
+        if p.kind == "HELLO":
+            para = f" para {p.peer}"
+        elif isinstance(p.peer, tuple):
+            para = f" para {p.peer[0]} [{p.peer[1]}]"
+        else:
+            para = ""
+        acts.append(Log(f"retransmito {p.kind} #{p.tries}{para} (proximo timeout {p.rto:.1f}s)"))
 
     # ------------------------------------------------------------ handlers Marco 1
     def _on_neighbours(self, acts, now, src, mid, payload):
@@ -1387,6 +1393,7 @@ class Node:
                 return False
 
             origem_antiga = r.origem
+            custo_antigo = r.custo
             tinha_jusante = r.tem_jusante
             # Limpa alternativas obsoletas deste servidor, preservando alternativas frescas de outros servidores
             r.alternativas = {
@@ -1408,7 +1415,17 @@ class Node:
             if eh_mesma_origem:
                 self._promover_melhor_alternativa(acts, r, now, f"soft failover por degradacao (seq={seq})")
 
-            acts.append(Log(f"rota atualizada (seq={seq}): {r}"))
+            # So regista quando ha algo a dizer (origem nova ou custo que mudou a serio): uma linha por cada
+            # ADVERT periodico (cada 2 s, em cada no) escondia os acontecimentos importantes.
+            if (r.origem != origem_antiga or custo_antigo == float("inf") or r.custo == float("inf")
+                    or abs(r.custo - custo_antigo) >= max(1.0, 0.25 * custo_antigo)):
+                if origem_antiga == r.origem:
+                    orig = f"origem {r.origem} (mantida)"
+                else:
+                    orig = f"origem {origem_antiga if origem_antiga is not None else '(nenhuma)'} -> {r.origem}"
+                dsts = sorted(r.destinos) + (["LOCAL"] if r.consumo_local else [])
+                acts.append(Log(f"rota {stream}: {orig}, custo {custo_antigo:.1f} -> {r.custo:.1f} ms "
+                                f"(seq={seq}); {'ATIVA' if r.ativa else 'INATIVA'}, destinos: {','.join(dsts) or '-'}"))
             if tinha_jusante and r.origem != origem_antiga:
                 self._enviar_controlo_rota(acts, wire.T_ACTIVATE, r.origem, stream)
                 if origem_antiga is not None:
