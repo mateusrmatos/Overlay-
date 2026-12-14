@@ -78,14 +78,14 @@ T28 Comando stats:     num CLIENTE (ex. C3): escrever  stats reset  ; noutro ter
 T29 Valores esperados dos cenarios (SIMULACAO: python3 comparar_cenarios.py; 10 DATA/s; pior buraco em qualquer cliente / contactos ao bootstrapper):
                        morte        base              denso        denso3
                        nenhuma      0,10 / 0          0,10 / 0     0,10 / 0
-                       O2           30,1 sem fim / 0  2,41 / 0     1,10 / 0
+                       O2           30,1 sem fim / 0  2,41 / 0     1,10 / 0   (CORE medido no C4: 1,01 s)
                        O3           10,2 / 1          1,01 / 0     0,10 / 0
-                       O5           10,3 / 2          4,41 / 0     2,31 / 0   (CORE medido: 2,33 s no C4)
+                       O5           10,3 / 2          4,41 / 0     2,31 / 0   (CORE medido no C4: 2,33 s e 2,73 s)
                        O6           10,2 / 1          1,00 / 0     0,90 / 0
-                       O7           10,3 / 1          4,41 / 0     1,00 / 0   (CORE medido: 0,91 s no C5)
+                       O7           10,3 / 1          4,41 / 0     1,00 / 0   (CORE medido: 1,01 s no C3 e 0,91 s no C5)
                        O2+O7        30,1 sem fim / 1  4,61 / 0     1,10 / 0
-                       Base: o O2 e o unico vizinho do S1 (partição real); cliente com 1 vizinho espera 10 s e faz REJOIN. Medido no CORE (denso3): O7 e O5 (acima).
-                       Os restantes (O2, O3, O6, O2+O7) ficam validados pela simulacao (182 testes) e opcionalmente no CORE.
+                       Base: o O2 e o unico vizinho do S1 (partição real); cliente com 1 vizinho espera 10 s e faz REJOIN. Medido no CORE (denso3): O7, O5 e O2 (acima) e O3+O6+O7 mortos (isolam o C2): REJOIN em 10,3 s com `sugiro: O2, O5, S1, S2`.
+                       Os restantes (O3, O6, O2+O7) ficam validados pela simulacao (182 testes) e opcionalmente no CORE.
 T30 ABR (opcional; simulacao ja feita: tests/test_abr.py -> desce a SD em 1,3 s com 15% de perda e volta a HD 17 s depois de a perda acabar):
                        num cliente (ex. C1, que ja pede video1): escrever  abr video1 video2  (video1 = "HD", video2 = "SD"; os dois vem do S1).
                        `arvore` -> ver o pai P do cliente. No terminal do P:  ./netem.sh C1 perda 15  -> no C1 aparece  "ABR [video1<->video2]: video1 -> video2 (perda ..% >= 10%)"  em poucos segundos;
